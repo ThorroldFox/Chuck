@@ -18,28 +18,39 @@ public class ConfigController : ControllerBase
 {
 	private readonly IInstanceAuthorisationService _authService;
 	private readonly IDropService _dropService;
+	private readonly IReadOnlyList<IInstanceCapabilityProvider> _capabilityProviders;
 
-	public ConfigController(IInstanceAuthorisationService authService, IDropService dropService)
+	public ConfigController(
+		IInstanceAuthorisationService authService,
+		IDropService dropService,
+		IEnumerable<IInstanceCapabilityProvider>? capabilityProviders = null)
 	{
 		_authService = authService;
 		_dropService = dropService;
+		_capabilityProviders = capabilityProviders?.ToList() ?? [];
 	}
 
 	/**
 	 * <summary>
 	 * Queries public configuration parameters of the active Chuck instance.
 	 * </summary>
-	 * <returns>An <see cref="InstanceConfigResponse"/> describing whether the instance requires an access passcode and its configured payload size limit.</returns>
+	 * <returns>An <see cref="InstanceConfigResponse"/> describing whether the instance requires an access passcode, its configured payload size limit, and enabled capabilities.</returns>
 	 * <response code="200">Returns instance configuration status.</response>
 	 */
 	[HttpGet]
 	[ProducesResponseType(typeof(InstanceConfigResponse), StatusCodes.Status200OK)]
 	public IActionResult GetConfig()
 	{
+		var capabilities = _capabilityProviders
+			.SelectMany(provider => provider.GetCapabilities())
+			.Distinct(StringComparer.OrdinalIgnoreCase)
+			.ToArray();
+
 		return Ok(new InstanceConfigResponse
 		{
 			IsPasscodeProtected = _authService.IsPasscodeProtectionEnabled,
-			MaxPayloadSizeBytes = _dropService.MaxPayloadSizeBytes
+			MaxPayloadSizeBytes = _dropService.MaxPayloadSizeBytes,
+			Capabilities = capabilities
 		});
 	}
 

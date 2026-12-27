@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+﻿import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -104,6 +104,31 @@ describe("RetrievedFileRow", () => {
 
 		expect(screen.getByText("Failed to burn")).toBeInTheDocument();
 		expect(onBurnt).not.toHaveBeenCalled();
+	});
+
+	it("burns a file directly before download upon confirming", async () => {
+		const user = userEvent.setup();
+		const onBurnt = vi.fn();
+
+		globalThis.fetch = vi.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+		} as Response);
+
+		render(<RetrievedFileRow file={sampleFile} onBurnt={onBurnt} />);
+
+		const burnButton = screen.getByRole("button", { name: /burn/i });
+		// First click prompts confirmation
+		await user.click(burnButton);
+		expect(screen.getByRole("button", { name: /confirm burn/i })).toBeInTheDocument();
+
+		// Second click executes deletion
+		await user.click(screen.getByRole("button", { name: /confirm burn/i }));
+		expect(globalThis.fetch).toHaveBeenCalledWith(
+			sampleFile.burnUrl,
+			expect.objectContaining({ method: "DELETE" }),
+		);
+		expect(onBurnt).toHaveBeenCalledWith("test-guid-1");
 	});
 
 	describe("image preview and copy", () => {

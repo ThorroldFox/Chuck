@@ -8,17 +8,42 @@ import {
 	Typography,
 	IconButton,
 	Tooltip,
+	Chip,
+	Snackbar,
+	Alert,
 } from "@mui/material";
 import MenuIcon from "@mui/icons-material/Menu";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import HubIcon from "@mui/icons-material/Hub";
+import LinkOffIcon from "@mui/icons-material/LinkOff";
 import chuckIcon from "./assets/chuck_icon.png";
 import { TransferHub } from "./components/TransferHub";
+import { type CatchQueueItem } from "./components/CatchQueueSection";
+import { type InFlightDropItem } from "./components/InFlightDropsSection";
 import { NavigationDrawer } from "./components/NavigationDrawer";
 import { PasscodeLockModal } from "./components/PasscodeLockModal";
+import { JoinNetworkModal } from "./components/JoinNetworkModal";
+import { ConfirmLeaveNetworkModal } from "./components/ConfirmLeaveNetworkModal";
 import { OfflineCard } from "./components/OfflineCard";
 import { RateLimitCard } from "./components/RateLimitCard";
 import { NetworkRestrictedCard } from "./components/NetworkRestrictedCard";
 import { getStoredPasscode, clearStoredPasscode } from "./utils/passcodeUtils";
+import {
+	getStoredDispatchSession,
+	clearStoredDispatchSession,
+	getStoredDeviceRoster,
+	type DispatchSession,
+} from "./utils/dispatchStorage";
+import {
+	type TargetedDropSummary,
+	syncRoster,
+	type RosterSyncEnvelopeItem,
+} from "./services/dispatchApi";
+import {
+	encryptRosterPayload,
+	type RosterDeviceEntry,
+} from "./utils/cryptoUtils";
+import { useDispatchWebSocket } from "./hooks/useDispatchWebSocket";
 
 const darkTheme = createTheme({
 	palette: {
@@ -38,13 +63,24 @@ const darkTheme = createTheme({
 
 // Mirrors the server default (ChuckSettings:MaxPayloadSizeBytes) until /api/config reports the instance's real limit
 const DEFAULT_MAX_PAYLOAD_SIZE_BYTES = 524288000;
+const DEFAULT_DOCUMENT_TITLE = "Chuck — The Ephemeral Transfer Hub";
 
 export default function App() {
 	const [drawerOpen, setDrawerOpen] = useState(false);
 	const [isPasscodeProtected, setIsPasscodeProtected] = useState(false);
 	const [isUnlocked, setIsUnlocked] = useState(true);
 	const [isConfigLoaded, setIsConfigLoaded] = useState(false);
+	const [hasLoadedConfig, setHasLoadedConfig] = useState(false);
+	const [capabilities, setCapabilities] = useState<string[]>([]);
 	const [lockModalOpen, setLockModalOpen] = useState(false);
+	const [joinModalOpen, setJoinModalOpen] = useState(false);
+	const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+	const [isLeavingNetwork, setIsLeavingNetwork] = useState(false);
+	const [dispatchSession, setDispatchSession] =
+		useState<DispatchSession | null>(() => getStoredDispatchSession());
+	const [catchQueue, setCatchQueue] = useState<CatchQueueItem[]>([]);
+	const [inFlightDrops, setInFlightDrops] = useState<InFlightDropItem[]>([]);
+	const [arrivalToastMsg, setArrivalToastMsg] = useState<string | null>(null);
 	const [isServerUnreachable, setIsServerUnreachable] = useState(false);
 	const [isRateLimited, setIsRateLimited] = useState(false);
 	const [isNetworkRestricted, setIsNetworkRestricted] = useState(false);
@@ -81,6 +117,14 @@ export default function App() {
 			setIsServerUnreachable(false);
 			setIsRateLimited(false);
 			setIsNetworkRestricted(false);
+			setCapabilities(
+				Array.isArray(data?.capabilities)
+					? data.capabilities.filter(
+							(c: unknown): c is string => typeof c === "string",
+						)
+					: [],
+			);
+			setHasLoadedConfig(true);
 
 			if (
 				data &&
@@ -137,6 +181,125 @@ export default function App() {
 		setLockModalOpen(true);
 	};
 
+	const handleImmediateUnlink = useCallback(() => {
+		clearStoredDispatchSession();
+		setDispatchSession(null);
+		setCatchQueue([]);
+		setInFlightDrops([]);
+		setArrivalToastMsg(null);
+		setLeaveModalOpen(false);
+	}, []);
+
+	const handleChannelRekeyed = useCallback(() => {
+		const updatedSession = getStoredDispatchSession();
+		setDispatchSession(updatedSession);
+		setArrivalToastMsg("Dispatch Network key rotated. Device successfully migrated.");
+	}, []);
+
+	const handleDeviceRevoked = useCallback(() => {
+		handleImmediateUnlink();
+		setArrivalToastMsg("This device has been removed from the Dispatch Network.");
+	}, [handleImmediateUnlink]);
+
+	const handleRequestLeaveNetwork = useCallback(() => {
+		setDrawerOpen(false);
+		setLeaveModalOpen(true);
+	}, []);
+
+	const isDispatchSupported =
+		hasLoadedConfig &&
+		capabilities.some((c) => c.toLowerCase() === "dispatch");
+	const effectiveDispatchSession = isDispatchSupported
+		? dispatchSession
+		: null;
+	const effectiveCatchQueue = isDispatchSupported ? catchQueue : [];
+	const effectiveInFlightDrops = isDispatchSupported ? inFlightDrops : [];
+	const isConnectionBlocked =
+		isServerUnreachable || isRateLimited || isNetworkRestricted;
+
+	const handleConfirmLeaveNetwork = useCallback(async () => {
+		if (!effectiveDispatchSession) {
+			setLeaveModalOpen(false);
+			return;
+		}
+
+		setIsLeavingNetwork(true);
+
+		try {
+			const currentRoster = getStoredDeviceRoster();
+			const selfId =
+				effectiveDispatchSession.deviceId ||
+				effectiveDispatchSession.deviceName;
+			const selfName = effectiveDispatchSession.deviceName
+				.trim()
+				.toLowerCase();
+
+			const updatedRoster: RosterDeviceEntry[] = currentRoster.map((entry) => {
+				const idMatch =
+					Boolean(entry.deviceId) &&
+					entry.deviceId.trim().toLowerCase() === selfId.toLowerCase();
+				const nameMatch = entry.name.trim().toLowerCase() === selfName;
+				if (idMatch || nameMatch) {
+					return {
+						...entry,
+						status: "revoked" as const,
+						updatedAt: Date.now(),
+					};
+				}
+				return entry;
+			});
+
+			const hasSelf = updatedRoster.some(
+				(entry) =>
+					(Boolean(entry.deviceId) &&
+						entry.deviceId.trim().toLowerCase() === selfId.toLowerCase()) ||
+					entry.name.trim().toLowerCase() === selfName,
+			);
+			if (!hasSelf) {
+				updatedRoster.push({
+					deviceId: selfId,
+					name: effectiveDispatchSession.deviceName,
+					status: "revoked",
+					updatedAt: Date.now(),
+					platform: "browser",
+				});
+			}
+
+			const activePeers = updatedRoster.filter(
+				(entry) =>
+					entry.status === "active" &&
+					entry.name.trim().toLowerCase() !== selfName &&
+					(!entry.deviceId ||
+						entry.deviceId.trim().toLowerCase() !== selfId.toLowerCase()),
+			);
+
+			if (activePeers.length > 0) {
+				const encryptedPayload = await encryptRosterPayload(
+					updatedRoster,
+					effectiveDispatchSession.channelHash,
+				);
+				const peerEnvelopes: RosterSyncEnvelopeItem[] = activePeers.map(
+					(peer) => ({
+						targetDeviceId: peer.deviceId,
+						targetDeviceName: peer.name,
+						encryptedPayload,
+					}),
+				);
+
+				await syncRoster(
+					effectiveDispatchSession.channelHash,
+					peerEnvelopes,
+					3000,
+				);
+			}
+		} catch {
+			// Best-effort departure broadcast; always unlink locally even if network fails
+		} finally {
+			handleImmediateUnlink();
+			setIsLeavingNetwork(false);
+		}
+	}, [effectiveDispatchSession, handleImmediateUnlink]);
+
 	const handleRateLimited = useCallback(() => {
 		setIsRateLimited(true);
 		setIsServerUnreachable(false);
@@ -149,11 +312,120 @@ export default function App() {
 		setLockModalOpen(false);
 	}, []);
 
+	const handleMissedMessagesSynced = useCallback(
+		(drops: TargetedDropSummary[]) => {
+			setCatchQueue((prev) => {
+				const prevByPin = new Map(prev.map((item) => [item.drop.pin, item]));
+				const next: CatchQueueItem[] = drops.map((drop) => {
+					const existing = prevByPin.get(drop.pin);
+					return {
+						drop,
+						status:
+							existing?.status === "downloaded" ? "downloaded" : "active",
+					};
+				});
+				return next;
+			});
+		},
+		[],
+	);
+
+	const handleDropArrived = useCallback((drop: TargetedDropSummary) => {
+		setCatchQueue((prev) => {
+			const exists = prev.some((item) => item.drop.pin === drop.pin);
+			if (exists) {
+				return prev.map((item) =>
+					item.drop.pin === drop.pin ? { ...item, drop } : item,
+				);
+			}
+			return [...prev, { drop, status: "active" }];
+		});
+		const senderLabel = drop.senderDevice?.trim()
+			? ` from "${drop.senderDevice.trim()}"`
+			: "";
+		setArrivalToastMsg(
+			`Incoming Drop${senderLabel} — Added to Catch Queue`,
+		);
+	}, []);
+
+	const handleDropCancelled = useCallback((pin: number) => {
+		setCatchQueue((prev) =>
+			prev.map((item) =>
+				item.drop.pin === pin ? { ...item, status: "cancelled" } : item,
+			),
+		);
+	}, []);
+
+	const handleDropCaught = useCallback((pin: number) => {
+		setInFlightDrops((prev) =>
+			prev.map((item) =>
+				item.pin === pin ? { ...item, status: "caught" } : item,
+			),
+		);
+	}, []);
+
+	const {
+		isConnected: isDispatchConnected,
+		connectedDevices,
+		targetableDevices,
+	} = useDispatchWebSocket({
+		channelHash: effectiveDispatchSession?.channelHash ?? null,
+		deviceName: effectiveDispatchSession?.deviceName ?? null,
+		enabled:
+			isDispatchSupported &&
+			isConfigLoaded &&
+			isUnlocked &&
+			!isConnectionBlocked,
+		onMissedMessagesSynced: handleMissedMessagesSynced,
+		onDropArrived: handleDropArrived,
+		onDropCancelled: handleDropCancelled,
+		onDropCaught: handleDropCaught,
+		onChannelRekeyed: handleChannelRekeyed,
+		onDeviceRevoked: handleDeviceRevoked,
+	});
+
+	// Update document title when uncollected targeted drops are waiting in the Catch Queue
+	useEffect(() => {
+		const activeCount = effectiveCatchQueue.filter(
+			(item) => item.status !== "cancelled",
+		).length;
+		if (activeCount > 0) {
+			document.title = `(${activeCount}) Chuck — Incoming Dispatch`;
+		} else {
+			document.title = DEFAULT_DOCUMENT_TITLE;
+		}
+	}, [effectiveCatchQueue]);
+
+	const handleMarkCatchQueueDownloaded = useCallback((pin: number) => {
+		setCatchQueue((prev) =>
+			prev.map((item) =>
+				item.drop.pin === pin && item.status === "active"
+					? { ...item, status: "downloaded" }
+					: item,
+			),
+		);
+	}, []);
+
+	const handleRemoveCatchQueueItem = useCallback((pin: number) => {
+		setCatchQueue((prev) => prev.filter((item) => item.drop.pin !== pin));
+	}, []);
+
+	const handleAddInFlightDrop = useCallback((item: InFlightDropItem) => {
+		setInFlightDrops((prev) => [
+			...prev.filter((existing) => existing.pin !== item.pin),
+			item,
+		]);
+	}, []);
+
+	const handleRemoveInFlightDrop = useCallback((pin: number) => {
+		setInFlightDrops((prev) => prev.filter((item) => item.pin !== pin));
+	}, []);
+
 	return (
 		<ThemeProvider theme={darkTheme}>
 			<CssBaseline />
 
-			{/* Top Bar with Hamburger Menu & Quick Lock */}
+			{/* Top Bar with Hamburger Menu, Dispatch Status & Quick Lock */}
 			<Box
 				component="header"
 				sx={{
@@ -184,29 +456,66 @@ export default function App() {
 					</IconButton>
 				</Tooltip>
 
-				{isPasscodeProtected && isUnlocked && !isServerUnreachable && (
-					<Tooltip title="Lock Instance (Clear Session)">
-						<IconButton
-							onClick={handleLockInstance}
-							aria-label="lock instance"
-							sx={{
-								color: "text.secondary",
-								"&:hover": {
-									color: "warning.main",
-									bgcolor: "rgba(255, 152, 0, 0.08)",
-								},
-							}}
-						>
-							<LockOutlinedIcon fontSize="medium" />
-						</IconButton>
-					</Tooltip>
-				)}
+				<Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+					{effectiveDispatchSession && !isConnectionBlocked && (
+						<>
+							<Chip
+								icon={<HubIcon fontSize="small" />}
+								label={`Paired • ${effectiveDispatchSession.deviceName}`}
+								size="small"
+								color={isDispatchConnected ? "success" : "warning"}
+								variant="outlined"
+								sx={{ fontWeight: 600 }}
+							/>
+							<Tooltip title="Leave Dispatch Network">
+								<IconButton
+									onClick={handleRequestLeaveNetwork}
+									aria-label="leave dispatch network"
+									size="small"
+									sx={{
+										color: "text.secondary",
+										"&:hover": {
+											color: "error.main",
+											bgcolor: "rgba(244, 67, 54, 0.08)",
+										},
+									}}
+								>
+									<LinkOffIcon fontSize="small" />
+								</IconButton>
+							</Tooltip>
+						</>
+					)}
+
+					{isPasscodeProtected && isUnlocked && !isServerUnreachable && (
+						<Tooltip title="Lock Instance (Clear Session)">
+							<IconButton
+								onClick={handleLockInstance}
+								aria-label="lock instance"
+								sx={{
+									color: "text.secondary",
+									"&:hover": {
+										color: "warning.main",
+										bgcolor: "rgba(255, 152, 0, 0.08)",
+									},
+								}}
+							>
+								<LockOutlinedIcon fontSize="medium" />
+							</IconButton>
+						</Tooltip>
+					)}
+				</Box>
 			</Box>
 
 			{/* Main Content */}
 			<Container
-				maxWidth="sm"
-				sx={{ position: "relative", pt: { xs: 6, sm: 8 }, pb: 6 }}
+				maxWidth={false}
+				sx={{
+					position: "relative",
+					pt: { xs: 6, sm: 8 },
+					pb: 6,
+					maxWidth: { xs: "100%", sm: 640, md: 740 },
+					mx: "auto",
+				}}
 			>
 				<Box sx={{ mb: 4, textAlign: "center" }}>
 					<Box
@@ -268,6 +577,16 @@ export default function App() {
 						onNetworkRestricted={handleNetworkRestricted}
 						maxPayloadSizeBytes={maxPayloadSizeBytes}
 						isUnlocked={isConfigLoaded && isUnlocked}
+						dispatchSession={effectiveDispatchSession}
+						targetableDevices={isDispatchSupported ? targetableDevices : []}
+						catchQueue={effectiveCatchQueue}
+						onMarkCatchQueueDownloaded={handleMarkCatchQueueDownloaded}
+						onBurnCatchQueueItem={handleRemoveCatchQueueItem}
+						onDismissCancelledCatchQueueItem={handleRemoveCatchQueueItem}
+						inFlightDrops={effectiveInFlightDrops}
+						onAddInFlightDrop={handleAddInFlightDrop}
+						onCancelInFlightDrop={handleRemoveInFlightDrop}
+						onDismissInFlightDrop={handleRemoveInFlightDrop}
 					/>
 				)}
 			</Container>
@@ -278,6 +597,38 @@ export default function App() {
 				onClose={() => setDrawerOpen(false)}
 				isPasscodeProtected={isPasscodeProtected}
 				onLockInstance={handleLockInstance}
+				isDispatchSupported={isDispatchSupported}
+				dispatchSession={effectiveDispatchSession}
+				isDispatchConnected={isDispatchSupported && isDispatchConnected}
+				connectedDevices={isDispatchSupported ? connectedDevices : []}
+				onOpenJoinNetwork={
+					isDispatchSupported && !isConnectionBlocked
+						? () => setJoinModalOpen(true)
+						: undefined
+				}
+				onLeaveNetwork={
+					effectiveDispatchSession ? handleRequestLeaveNetwork : undefined
+				}
+			/>
+
+			{/* Join Dispatch Network Modal (Join-Only Browser Client) */}
+			<JoinNetworkModal
+				open={joinModalOpen}
+				onClose={() => setJoinModalOpen(false)}
+				onJoined={(session) => setDispatchSession(session)}
+				onRateLimited={handleRateLimited}
+				onUnauthorised={handleLockInstance}
+				isConfigLoaded={hasLoadedConfig}
+				isDispatchSupported={isDispatchSupported}
+			/>
+
+			{/* Confirmation Modal before Leaving the Dispatch Network */}
+			<ConfirmLeaveNetworkModal
+				open={leaveModalOpen && Boolean(effectiveDispatchSession)}
+				deviceName={effectiveDispatchSession?.deviceName}
+				isLeaving={isLeavingNetwork}
+				onConfirm={handleConfirmLeaveNetwork}
+				onCancel={() => setLeaveModalOpen(false)}
 			/>
 
 			{/* Instance Passcode Lock Modal */}
@@ -289,6 +640,33 @@ export default function App() {
 				}}
 				onRateLimited={handleRateLimited}
 			/>
+
+			{/* Non-intrusive arrival toast for incoming Dispatch Network drops */}
+			<Snackbar
+				open={Boolean(arrivalToastMsg)}
+				autoHideDuration={5000}
+				onClose={(_event, reason) => {
+					if (reason === "clickaway") return;
+					setArrivalToastMsg(null);
+				}}
+				anchorOrigin={{ vertical: "bottom", horizontal: "right" }}
+			>
+				<Alert
+					onClose={() => setArrivalToastMsg(null)}
+					severity="info"
+					variant="filled"
+					icon={<HubIcon fontSize="small" />}
+					sx={{
+						fontWeight: 600,
+						bgcolor: "primary.main",
+						color: "#000",
+						"& .MuiAlert-icon": { color: "#000" },
+						"& .MuiAlert-action": { color: "#000" },
+					}}
+				>
+					{arrivalToastMsg}
+				</Alert>
+			</Snackbar>
 		</ThemeProvider>
 	);
 }

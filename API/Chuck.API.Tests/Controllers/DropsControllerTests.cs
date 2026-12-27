@@ -1,5 +1,6 @@
 using Chuck.API.Controllers;
 using Chuck.API.Models;
+using Chuck.API.Models.Requests;
 using Chuck.API.Models.Responses;
 using Chuck.API.Models.Results;
 using Chuck.API.Orchestrators;

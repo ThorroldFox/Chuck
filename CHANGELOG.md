@@ -2,6 +2,12 @@
 
 All notable changes to **Chuck** are documented in this file.
 
+## [v2.0.0] - Dispatch Courier (26/12/2026)
+
+- Capability-Aware Web Interface: Updated the web application to dynamically adapt its interface and help guidance to the features enabled on the connected Chuck instance, keeping the Community experience clean and distraction-free.
+- Streamlined Drop Expiry Handling: Improved drop expiry validation and countdown presentation across sender and recipient views for consistent behaviour across all drop lifetimes.
+- v2.0 Platform Baseline: Refreshed the core server and frontend foundation to the v2.0 release baseline while preserving Chuck's zero-database, cookie-less, single-container architecture.
+
 ## [v1.0.7] - Steadfast Courier (24/10/2026)
 
 - Real-Time Uploader Lifecycle & Burnt Updates: The active upload screen now continuously tracks drop state in the background, displaying a "Collected by recipient" badge when retrieved and automatically transitioning to a prominent "Drop Burnt" notice once the recipient incinerates the payload from the server, cleanly resetting obsolete PINs and QR codes.

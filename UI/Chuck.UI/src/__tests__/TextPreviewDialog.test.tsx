@@ -102,4 +102,41 @@ describe("TextPreviewDialog", () => {
 		await user.click(closeBtn);
 		expect(onClose).toHaveBeenCalled();
 	});
+
+	it("renders direct text prop immediately without loadText and displays metrics", () => {
+		const onClose = vi.fn();
+
+		render(
+			<TextPreviewDialog
+				open={true}
+				fileName="Drop #1234 – Text Payload"
+				text={"Line 1\nLine 2\nLine 3"}
+				onClose={onClose}
+			/>,
+		);
+
+		expect(screen.getByText("Drop #1234 – Text Payload")).toBeInTheDocument();
+		expect(screen.getByText(/Line 1/i)).toBeInTheDocument();
+		expect(screen.getByText(/3 lines • 20 characters/i)).toBeInTheDocument();
+	});
+
+	it("toggles word wrap when wrap button is clicked", async () => {
+		const user = userEvent.setup();
+		const onClose = vi.fn();
+
+		render(
+			<TextPreviewDialog
+				open={true}
+				fileName="script.py"
+				text="print('long line')"
+				onClose={onClose}
+			/>,
+		);
+
+		const wrapBtn = screen.getByRole("button", { name: /disable word wrap/i });
+		await user.click(wrapBtn);
+		expect(
+			screen.getByRole("button", { name: /enable word wrap/i }),
+		).toBeInTheDocument();
+	});
 });

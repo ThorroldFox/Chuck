@@ -3,7 +3,6 @@ import {
 	ListItem,
 	Box,
 	Typography,
-	Button,
 	CircularProgress,
 	ListItemAvatar,
 	Avatar,
@@ -55,14 +54,22 @@ export function RetrievedFileRow({ file, onBurnt }: RetrievedFileRowProps) {
 	const [textPreviewOpen, setTextPreviewOpen] = useState(false);
 	const [isCopying, setIsCopying] = useState(false);
 	const [copyStatus, setCopyStatus] = useState<CopyStatus>("idle");
+	const [confirmBurn, setConfirmBurn] = useState(false);
 
 	const blobPromiseRef = useRef<Promise<Blob> | null>(null);
 	const textPromiseRef = useRef<Promise<string> | null>(null);
 	const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
 		null,
 	);
+	const confirmBurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+		null,
+	);
 
-	const isImage = isPreviewableImage(file.contentType, file.sizeBytes);
+	const isImage = isPreviewableImage(
+		file.contentType,
+		file.sizeBytes,
+		file.originalName,
+	);
 	const isText =
 		!isImage &&
 		isPreviewableText(file.contentType, file.originalName, file.sizeBytes);
@@ -72,6 +79,9 @@ export function RetrievedFileRow({ file, onBurnt }: RetrievedFileRowProps) {
 		() => () => {
 			if (copyResetTimerRef.current) {
 				clearTimeout(copyResetTimerRef.current);
+			}
+			if (confirmBurnTimerRef.current) {
+				clearTimeout(confirmBurnTimerRef.current);
 			}
 		},
 		[],
@@ -181,112 +191,27 @@ export function RetrievedFileRow({ file, onBurnt }: RetrievedFileRowProps) {
 		}
 	};
 
+	const handleDirectBurnClick = () => {
+		if (!confirmBurn) {
+			setConfirmBurn(true);
+			if (confirmBurnTimerRef.current) {
+				clearTimeout(confirmBurnTimerRef.current);
+			}
+			confirmBurnTimerRef.current = setTimeout(() => {
+				setConfirmBurn(false);
+			}, 4000);
+		} else {
+			setConfirmBurn(false);
+			void handleBurn();
+		}
+	};
+
 	return (
 		<ListItem
-			secondaryAction={
-				<Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
-					{burnError && (
-						<Typography color="error" variant="caption">
-							{burnError}
-						</Typography>
-					)}
-					{isImage && (
-						<Tooltip title="Preview image">
-							<IconButton
-								size="small"
-								aria-label="Preview image"
-								onClick={() => setPreviewOpen(true)}
-							>
-								<VisibilityOutlinedIcon fontSize="small" />
-							</IconButton>
-						</Tooltip>
-					)}
-					{isText && (
-						<Tooltip title="Preview file">
-							<IconButton
-								size="small"
-								aria-label="Preview file"
-								onClick={() => setTextPreviewOpen(true)}
-							>
-								<VisibilityOutlinedIcon fontSize="small" />
-							</IconButton>
-						</Tooltip>
-					)}
-					{canCopyImage && (
-						<Tooltip
-							title={
-								copyStatus === "copied"
-									? "Copied!"
-									: "Copy image"
-							}
-						>
-							<span>
-								<IconButton
-									size="small"
-									aria-label="Copy image"
-									onClick={handleCopyImage}
-									disabled={isCopying}
-									sx={{
-										// The preview dialog offers Copy too, so free up space on narrow screens
-										display: { xs: "none", sm: "inline-flex" },
-									}}
-								>
-									{isCopying ? (
-										<CircularProgress size={18} />
-									) : copyStatus === "copied" ? (
-										<CheckIcon
-											fontSize="small"
-											color="success"
-										/>
-									) : (
-										<ContentCopyIcon fontSize="small" />
-									)}
-								</IconButton>
-							</span>
-						</Tooltip>
-					)}
-					{!isDownloaded ? (
-						<Button
-							variant="outlined"
-							size="small"
-							startIcon={<DownloadIcon />}
-							onClick={handleDownload}
-						>
-							Download
-						</Button>
-					) : (
-						<Box sx={{ display: "flex", gap: 1 }}>
-							<Button
-								variant="outlined"
-								size="small"
-								startIcon={<DownloadIcon />}
-								onClick={handleDownload}
-							>
-								Again
-							</Button>
-							<Button
-								variant="contained"
-								color="error"
-								size="small"
-								startIcon={
-									isBurning ? (
-										<CircularProgress
-											size={16}
-											color="inherit"
-										/>
-									) : (
-										<LocalFireDepartmentIcon />
-									)
-								}
-								onClick={handleBurn}
-								disabled={isBurning}
-							>
-								Burn
-							</Button>
-						</Box>
-					)}
-				</Box>
-			}
+			sx={{
+				display: "flex",
+				alignItems: "center",
+			}}
 		>
 			<ListItemAvatar>
 				<Avatar
@@ -310,16 +235,129 @@ export function RetrievedFileRow({ file, onBurnt }: RetrievedFileRowProps) {
 					}
 					secondary={formatBytes(file.sizeBytes)}
 					sx={{
-						// Reserve room for the action buttons; images carry extra Preview / Copy icons, text files carry Preview icon
-						pr: isImage
-							? { xs: 23, sm: 28 }
-							: isText
-								? { xs: 20, sm: 23 }
-								: 18,
+						minWidth: 0,
+						flex: "1 1 auto",
+						mr: 2,
 						cursor: "default",
 					}}
 				/>
 			</Tooltip>
+			<Box
+				sx={{
+					display: "flex",
+					gap: 0.5,
+					alignItems: "center",
+					flexShrink: 0,
+				}}
+			>
+				{burnError && (
+					<Typography color="error" variant="caption">
+						{burnError}
+					</Typography>
+				)}
+				{isImage && (
+					<Tooltip title="Preview image">
+						<IconButton
+							size="small"
+							aria-label="Preview image"
+							onClick={() => setPreviewOpen(true)}
+						>
+							<VisibilityOutlinedIcon fontSize="small" />
+						</IconButton>
+					</Tooltip>
+				)}
+				{isText && (
+					<Tooltip title="Preview file">
+						<IconButton
+							size="small"
+							aria-label="Preview file"
+							onClick={() => setTextPreviewOpen(true)}
+						>
+							<VisibilityOutlinedIcon fontSize="small" />
+						</IconButton>
+					</Tooltip>
+				)}
+				{canCopyImage && (
+					<Tooltip
+						title={
+							copyStatus === "copied"
+								? "Copied!"
+								: "Copy image"
+						}
+					>
+						<span>
+							<IconButton
+								size="small"
+								aria-label="Copy image"
+								onClick={handleCopyImage}
+								disabled={isCopying}
+								sx={{
+									// The preview dialog offers Copy too, so free up space on narrow screens
+									display: { xs: "none", sm: "inline-flex" },
+								}}
+							>
+								{isCopying ? (
+									<CircularProgress size={18} />
+								) : copyStatus === "copied" ? (
+									<CheckIcon
+										fontSize="small"
+										color="success"
+									/>
+								) : (
+									<ContentCopyIcon fontSize="small" />
+								)}
+							</IconButton>
+						</span>
+					</Tooltip>
+				)}
+				<Tooltip title={isDownloaded ? "Download again" : "Download file"}>
+					<IconButton
+						aria-label={isDownloaded ? "Again" : "Download"}
+						size="small"
+						color="primary"
+						onClick={handleDownload}
+					>
+						<DownloadIcon fontSize="small" />
+					</IconButton>
+				</Tooltip>
+				<Tooltip
+					title={
+						!isDownloaded && confirmBurn
+							? "Click again to confirm burn"
+							: "Burn file"
+					}
+				>
+					<IconButton
+						aria-label={
+							!isDownloaded && confirmBurn
+								? "Confirm burn"
+								: "Burn file"
+						}
+						size="small"
+						color="error"
+						onClick={isDownloaded ? handleBurn : handleDirectBurnClick}
+						disabled={isBurning}
+						sx={
+							!isDownloaded && confirmBurn
+								? {
+										bgcolor: "error.main",
+										color: "common.white",
+										"&:hover": { bgcolor: "error.dark" },
+									}
+								: undefined
+						}
+					>
+						{isBurning ? (
+							<CircularProgress
+								size={18}
+								color="inherit"
+							/>
+						) : (
+							<LocalFireDepartmentIcon fontSize="small" />
+						)}
+					</IconButton>
+				</Tooltip>
+			</Box>
 			{isImage && (
 				// Rendered through a portal, so it does not affect the row layout
 				<ImagePreviewDialog

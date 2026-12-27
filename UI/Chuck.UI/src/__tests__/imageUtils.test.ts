@@ -41,6 +41,36 @@ describe("imageUtils", () => {
 			expect(isPreviewableImage(undefined, 1024)).toBe(false);
 		});
 
+		it("accepts raster images by filename extension when content type is generic or missing", () => {
+			expect(
+				isPreviewableImage(
+					"application/octet-stream",
+					1024,
+					"wallpaper.jpg",
+				),
+			).toBe(true);
+			expect(isPreviewableImage(undefined, 1024, "screenshot.png")).toBe(
+				true,
+			);
+			expect(isPreviewableImage("", 1024, "photo.jpeg")).toBe(true);
+			expect(isPreviewableImage(undefined, 1024, "graphic.webp")).toBe(
+				true,
+			);
+		});
+
+		it("rejects non-image extensions when content type is generic or missing", () => {
+			expect(
+				isPreviewableImage(
+					"application/octet-stream",
+					1024,
+					"document.pdf",
+				),
+			).toBe(false);
+			expect(isPreviewableImage(undefined, 1024, "archive.zip")).toBe(
+				false,
+			);
+		});
+
 		it("rejects empty and oversized images", () => {
 			expect(isPreviewableImage("image/png", 0)).toBe(false);
 			expect(isPreviewableImage("image/png", MAX_PREVIEW_BYTES)).toBe(

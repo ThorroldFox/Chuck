@@ -1,4 +1,5 @@
 using Chuck.API.Models;
+using Chuck.API.Models.Requests;
 using Chuck.API.Models.Results;
 
 namespace Chuck.API.Orchestrators;

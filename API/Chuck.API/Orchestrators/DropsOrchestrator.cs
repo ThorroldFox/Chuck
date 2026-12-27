@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Chuck.API.Services;
 using Chuck.API.Models;
+using Chuck.API.Models.Requests;
 using Chuck.API.Models.Results;
 
 namespace Chuck.API.Orchestrators;
@@ -9,14 +10,14 @@ namespace Chuck.API.Orchestrators;
 public class DropsOrchestrator : IDropsOrchestrator
 {
 	public const int MaxTextPayloadLength = 100000;
-	private readonly IDropService _dropService;
+	protected readonly IDropService _dropService;
 
 	public DropsOrchestrator(IDropService dropService)
 	{
 		_dropService = dropService;
 	}
 
-	public async Task<ProcessUploadResult> ProcessUploadAsync(DropRequest request)
+	protected ProcessUploadResult? ValidateBasePayload(DropRequest request)
 	{
 		bool hasText = !string.IsNullOrWhiteSpace(request.TextPayload);
 		bool hasFiles = request.Files != null && request.Files.Count > 0;
@@ -31,12 +32,17 @@ public class DropsOrchestrator : IDropsOrchestrator
 			return ProcessUploadResult.Failed("Text payload exceeds the 100,000-character limit.");
 		}
 
-		if (request.ExpiryMinutes.HasValue && (request.ExpiryMinutes.Value < 1 || request.ExpiryMinutes.Value > 30))
-		{
-			return ProcessUploadResult.Failed("Expiry duration for anonymous drops must be between 1 and 30 minutes.");
-		}
+		return null;
+	}
 
+	protected async Task<ProcessUploadResult> ProcessUploadCoreAsync(
+		DropRequest request,
+		TimeSpan? ttlOverride = null,
+		bool infiniteExpiry = false,
+		Dictionary<string, string>? metadata = null)
+	{
 		// Sum the sizes of request.Files to ensure it doesn't breach the configured payload quota (ChuckSettings:MaxPayloadSizeBytes)
+		bool hasFiles = request.Files != null && request.Files.Count > 0;
 		long totalSizeBytes = 0;
 		if (hasFiles)
 		{
@@ -57,10 +63,11 @@ public class DropsOrchestrator : IDropsOrchestrator
 
 		try
 		{
-			int expiryMinutes = request.ExpiryMinutes ?? 10;
-			var (pin, burnToken) = await _dropService.CreateDropAsync(request);
+			var (pin, burnToken) = await _dropService.CreateDropAsync(request, ttlOverride, infiniteExpiry, metadata);
 			var createdDrop = _dropService.GetDrop(pin);
-			return ProcessUploadResult.Succeeded(pin, burnToken, expiryMinutes, createdDrop?.ExpiresAt);
+			int? expiresInMinutes = ComputeExpiresInMinutes(createdDrop, request.ExpiryMinutes);
+
+			return ProcessUploadResult.Succeeded(pin, burnToken, expiresInMinutes, createdDrop?.ExpiresAt);
 		}
 		catch (Exception ex)
 		{
@@ -68,7 +75,23 @@ public class DropsOrchestrator : IDropsOrchestrator
 		}
 	}
 
-	public DropSummaryResult GetDropSummary(int pin)
+	public virtual async Task<ProcessUploadResult> ProcessUploadAsync(DropRequest request)
+	{
+		var baseValidationError = ValidateBasePayload(request);
+		if (baseValidationError != null)
+		{
+			return baseValidationError;
+		}
+
+		if (request.ExpiryMinutes.HasValue && (request.ExpiryMinutes.Value < 1 || request.ExpiryMinutes.Value > 30))
+		{
+			return ProcessUploadResult.Failed("Expiry duration must be between 1 and 30 minutes.");
+		}
+
+		return await ProcessUploadCoreAsync(request);
+	}
+
+	public virtual DropSummaryResult GetDropSummary(int pin)
 	{
 		var payload = _dropService.GetDrop(pin);
 		if (payload == null)
@@ -110,7 +133,7 @@ public class DropsOrchestrator : IDropsOrchestrator
 		return DropStatusResult.Failed("Drop not found or has expired.");
 	}
 
-	public FileDownloadResult GetFileForDownload(int pin, string fileId)
+	public virtual FileDownloadResult GetFileForDownload(int pin, string fileId)
 	{
 		var payload = _dropService.GetDrop(pin);
 		if (payload == null)
@@ -133,11 +156,12 @@ public class DropsOrchestrator : IDropsOrchestrator
 
 		// Extend the TTL on download retrieval
 		_dropService.ExtendDropTtl(pin);
+		_dropService.MarkDropRetrieved(pin);
 
 		return FileDownloadResult.Succeeded(path, fileMeta.ContentType, fileMeta.OriginalName);
 	}
 
-	public ZipDownloadResult GetFilesForZip(int pin)
+	public virtual ZipDownloadResult GetFilesForZip(int pin)
 	{
 		var payload = _dropService.GetDrop(pin);
 		if (payload == null)
@@ -157,6 +181,7 @@ public class DropsOrchestrator : IDropsOrchestrator
 		if (files.Count > 0)
 		{
 			_dropService.ExtendDropTtl(pin);
+			_dropService.MarkDropRetrieved(pin);
 		}
 
 		return ZipDownloadResult.Succeeded(files);
@@ -167,9 +192,24 @@ public class DropsOrchestrator : IDropsOrchestrator
 		return _dropService.DeleteFile(pin, fileId);
 	}
 
-	public bool CancelDrop(int pin, string? token)
+	public virtual bool CancelDrop(int pin, string? token)
 	{
 		return _dropService.DeleteDrop(pin, token);
+	}
+
+	private static int? ComputeExpiresInMinutes(DropPayload? createdDrop, int? requestedExpiryMinutes)
+	{
+		if (createdDrop == null)
+		{
+			return requestedExpiryMinutes ?? 10;
+		}
+
+		if (createdDrop.ExpiresAt == null)
+		{
+			return null;
+		}
+
+		return (int)Math.Round((createdDrop.ExpiresAt.Value - createdDrop.CreatedAt).TotalMinutes);
 	}
 
 	/// <summary>

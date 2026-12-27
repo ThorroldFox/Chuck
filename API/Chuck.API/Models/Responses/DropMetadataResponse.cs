@@ -36,10 +36,11 @@ public class DropMetadataResponse
 	public string BurnUrl { get; set; } = string.Empty;
 
 	/**
-     * <summary>
-     * Exact UTC timestamp when the drop expires and becomes eligible for automatic eviction.
-     * </summary>
-     */
-	public DateTime ExpiresAt { get; set; }
+	 * <summary>
+	 * Exact UTC timestamp when the drop expires and becomes eligible for automatic eviction,
+	 * or <c>null</c> for non-expiring drops.
+	 * </summary>
+	 */
+	public DateTime? ExpiresAt { get; set; }
 }
 

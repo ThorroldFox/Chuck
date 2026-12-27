@@ -24,7 +24,7 @@ services:
     restart: unless-stopped
 
   clamav:
-    image: clamav/clamav:latest
+    image: clamav/clamav-debian:latest
     container_name: chuck-clamav-dev
     restart: unless-stopped
     volumes:

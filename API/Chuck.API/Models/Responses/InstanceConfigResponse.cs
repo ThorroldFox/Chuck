@@ -21,4 +21,11 @@ public class InstanceConfigResponse
 	 * </summary>
 	 */
 	public long MaxPayloadSizeBytes { get; set; }
+
+	/**
+	 * <summary>
+	 * Public capability identifiers advertised by this Chuck instance.
+	 * </summary>
+	 */
+	public IReadOnlyList<string> Capabilities { get; set; } = [];
 }

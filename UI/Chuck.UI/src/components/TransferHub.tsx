@@ -31,17 +31,36 @@ import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import LinkIcon from "@mui/icons-material/Link";
 import LocalFireDepartmentIcon from "@mui/icons-material/LocalFireDepartment";
 import TimerOutlinedIcon from "@mui/icons-material/TimerOutlined";
+import OpenInFullIcon from "@mui/icons-material/OpenInFull";
+import WrapTextIcon from "@mui/icons-material/WrapText";
 import { QRCodeSVG } from "qrcode.react";
 import { formatBytes, formatCountdown } from "../utils/formatUtils";
 import { getFileIcon, extractDroppedFiles } from "../utils/fileUtils";
 import { getStoredPasscode } from "../utils/passcodeUtils";
+import HubIcon from "@mui/icons-material/Hub";
 import { RetrievedFileRow } from "./RetrievedFileRow";
+import { TextPreviewDialog } from "./TextPreviewDialog";
+import {
+	CatchQueueSection,
+	type CatchQueueItem,
+} from "./CatchQueueSection";
+import {
+	InFlightDropsSection,
+	type InFlightDropItem,
+} from "./InFlightDropsSection";
+import { type DispatchSession, getStoredDeviceRoster } from "../utils/dispatchStorage";
 
 const API_BASE_URL = "/api/v1/drops";
 // Fallback used until the instance reports its configured ChuckSettings:MaxPayloadSizeBytes via /api/config
 const DEFAULT_MAX_FILE_SIZE_BYTES = 524288000; // 500MB
 const MAX_TEXT_LENGTH = 100000;
 const ANONYMOUS_EXPIRY_OPTIONS = [5, 10, 30] as const;
+const TARGETED_EXPIRY_OPTIONS = [
+	{ value: 60, label: "1 hour" },
+	{ value: 1440, label: "24 hours" },
+	{ value: 10080, label: "7 days" },
+	{ value: 0, label: "Until Caught" },
+] as const;
 
 const getQuickCatchUrl = (targetPin: string): string => {
 	const url = new URL(window.location.href);
@@ -53,8 +72,11 @@ const getQuickCatchUrl = (targetPin: string): string => {
 
 const parseUtcExpiryMs = (
 	rawExpiresAt: unknown,
-	fallbackMinutes = 10,
-): number => {
+	fallbackMinutes: number | null = 10,
+): number | null => {
+	if (rawExpiresAt === null) {
+		return null;
+	}
 	if (typeof rawExpiresAt === "string" && rawExpiresAt.trim()) {
 		const normalised =
 			rawExpiresAt.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(rawExpiresAt)
@@ -64,6 +86,9 @@ const parseUtcExpiryMs = (
 		if (!Number.isNaN(parsed) && parsed > Date.UTC(2000, 0, 1)) {
 			return parsed;
 		}
+	}
+	if (fallbackMinutes === null || fallbackMinutes <= 0) {
+		return null;
 	}
 	return Date.now() + fallbackMinutes * 60 * 1000;
 };
@@ -92,6 +117,16 @@ export interface TransferHubProps {
 	onNetworkRestricted?: () => void;
 	maxPayloadSizeBytes?: number;
 	isUnlocked?: boolean;
+	dispatchSession?: DispatchSession | null;
+	targetableDevices?: string[];
+	catchQueue?: CatchQueueItem[];
+	onMarkCatchQueueDownloaded?: (pin: number) => void;
+	onBurnCatchQueueItem?: (pin: number) => void;
+	onDismissCancelledCatchQueueItem?: (pin: number) => void;
+	inFlightDrops?: InFlightDropItem[];
+	onAddInFlightDrop?: (item: InFlightDropItem) => void;
+	onCancelInFlightDrop?: (pin: number) => void;
+	onDismissInFlightDrop?: (pin: number) => void;
 }
 
 export function TransferHub({
@@ -100,6 +135,16 @@ export function TransferHub({
 	onNetworkRestricted,
 	maxPayloadSizeBytes = DEFAULT_MAX_FILE_SIZE_BYTES,
 	isUnlocked = true,
+	dispatchSession = null,
+	targetableDevices = [],
+	catchQueue = [],
+	onMarkCatchQueueDownloaded,
+	onBurnCatchQueueItem,
+	onDismissCancelledCatchQueueItem,
+	inFlightDrops = [],
+	onAddInFlightDrop,
+	onCancelInFlightDrop,
+	onDismissInFlightDrop,
 }: TransferHubProps = {}) {
 	const [tabIndex, setTabIndex] = useState(0);
 
@@ -107,6 +152,23 @@ export function TransferHub({
 	const [dropText, setDropText] = useState("");
 	const [files, setFiles] = useState<File[]>([]);
 	const [expiryMinutes, setExpiryMinutes] = useState<number>(10);
+	const [targetedExpiryMinutes, setTargetedExpiryMinutes] =
+		useState<number>(1440);
+	const [selectedTargetDevice, setSelectedTargetDevice] =
+		useState<string>("");
+	const effectiveTargetDevice =
+		dispatchSession &&
+		selectedTargetDevice &&
+		targetableDevices.some(
+			(d) =>
+				d.trim().toLowerCase() ===
+				selectedTargetDevice.trim().toLowerCase(),
+		)
+			? selectedTargetDevice
+			: "";
+	const activeCatchCount = catchQueue.filter(
+		(item) => item.status !== "cancelled",
+	).length;
 	const [isDragging, setIsDragging] = useState(false);
 	const [uploadProgress, setUploadProgress] = useState(0);
 	const [generatedPin, setGeneratedPin] = useState<string | null>(null);
@@ -135,6 +197,9 @@ export function TransferHub({
 		number | null
 	>(null);
 	const [textCopied, setTextCopied] = useState(false);
+	const [isRetrievedBurnt, setIsRetrievedBurnt] = useState(false);
+	const [textWrapEnabled, setTextWrapEnabled] = useState(true);
+	const [isTextModalOpen, setIsTextModalOpen] = useState(false);
 	const pendingUrlPinRef = useRef<string | null>(null);
 
 	// Shared State
@@ -165,6 +230,8 @@ export function TransferHub({
 		setRetrievedData(null);
 		setRetrievedExpiresAt(null);
 		setRetrievedRemainingSeconds(null);
+
+		setIsRetrievedBurnt(false);
 		setDropText("");
 		setFiles([]);
 		setPin("");
@@ -237,6 +304,7 @@ export function TransferHub({
 	useEffect(() => {
 		if (!retrievedData || !retrievedExpiresAt) {
 			setRetrievedRemainingSeconds(null);
+
 			return;
 		}
 
@@ -248,6 +316,7 @@ export function TransferHub({
 				setRetrievedData(null);
 				setRetrievedExpiresAt(null);
 				setRetrievedRemainingSeconds(null);
+
 				setError(
 					"This drop has expired and was automatically purged from the server.",
 				);
@@ -338,7 +407,32 @@ export function TransferHub({
 		if (dropText.trim()) {
 			formData.append("TextPayload", dropText);
 		}
-		formData.append("ExpiryMinutes", expiryMinutes.toString());
+		if (dispatchSession && effectiveTargetDevice) {
+			const roster = getStoredDeviceRoster();
+			const targetEntry = roster.find(
+				(r) =>
+					r.name.trim().toLowerCase() ===
+						effectiveTargetDevice.trim().toLowerCase() ||
+					r.deviceId.trim().toLowerCase() ===
+						effectiveTargetDevice.trim().toLowerCase(),
+			);
+			formData.append("ChannelHash", dispatchSession.channelHash);
+			formData.append(
+				"TargetDeviceId",
+				targetEntry?.deviceId || effectiveTargetDevice,
+			);
+			formData.append(
+				"TargetDevice",
+				targetEntry?.name || effectiveTargetDevice,
+			);
+			if (dispatchSession.deviceId) {
+				formData.append("SenderDeviceId", dispatchSession.deviceId);
+			}
+			formData.append("SenderDevice", dispatchSession.deviceName);
+			formData.append("ExpiryMinutes", targetedExpiryMinutes.toString());
+		} else {
+			formData.append("ExpiryMinutes", expiryMinutes.toString());
+		}
 		files.forEach((file) => {
 			formData.append("Files", file);
 		});
@@ -402,8 +496,16 @@ export function TransferHub({
 				xhr.send(formData);
 			});
 
+			const activeExpirySelection =
+				dispatchSession && effectiveTargetDevice
+					? targetedExpiryMinutes
+					: expiryMinutes;
 			const resolvedExpiryMinutes =
-				result.expiresInMinutes ?? expiryMinutes;
+				result.expiresInMinutes !== undefined
+					? result.expiresInMinutes
+					: activeExpirySelection === 0
+						? null
+						: activeExpirySelection;
 			setGeneratedPin(String(result.pin));
 			setBurnToken(result.burnToken || null);
 			setDropExpiresAt(
@@ -411,8 +513,28 @@ export function TransferHub({
 			);
 			setIsRetrievedByRecipient(false);
 			setIsBurntByRecipient(false);
+			if (dispatchSession && effectiveTargetDevice && result.burnToken) {
+				const parts: string[] = [];
+				if (files.length > 0) {
+					parts.push(
+						`${files.length} ${files.length === 1 ? "file" : "files"}`,
+					);
+				}
+				if (dropText.trim()) {
+					parts.push("text snippet");
+				}
+				onAddInFlightDrop?.({
+					pin: Number(result.pin),
+					targetDevice: effectiveTargetDevice,
+					burnToken: String(result.burnToken),
+					summaryLabel: parts.join(" + ") || "Payload",
+					status: "waiting",
+					dispatchedAt: Date.now(),
+				});
+			}
 			setCancelSuccessMsg(null);
-			setDropText("");
+			setIsRetrievedBurnt(false);
+		setDropText("");
 			setFiles([]);
 		} catch (err: any) {
 			setError(err.message);
@@ -461,6 +583,7 @@ export function TransferHub({
 				"Drop cancelled and permanently burnt from server.",
 			);
 			setTimeout(() => setCancelSuccessMsg(null), 8000);
+			onCancelInFlightDrop?.(Number(generatedPin));
 		} catch (err: any) {
 			setError(err.message);
 		} finally {
@@ -511,6 +634,7 @@ export function TransferHub({
 			setRetrievedData(null);
 			setRetrievedExpiresAt(null);
 			setRetrievedRemainingSeconds(null);
+
 			setTextCopied(false);
 			setIsZipDownloaded(false);
 			setIsBurningAll(false);
@@ -547,7 +671,8 @@ export function TransferHub({
 					);
 				}
 				const data = await response.json();
-				setRetrievedData(data);
+				setIsRetrievedBurnt(false);
+				setRetrievedData({ ...data, pin: targetPin });
 				setRetrievedExpiresAt(parseUtcExpiryMs(data.expiresAt, 10));
 				setPin("");
 			} catch (err: any) {
@@ -593,9 +718,22 @@ export function TransferHub({
 	const onFileBurnt = (burntId: string) => {
 		setRetrievedData((prev: any) => {
 			if (!prev) return prev;
+			const remainingFiles = prev.files
+				? prev.files.filter((f: any) => f.id !== burntId)
+				: [];
+			const hasRemainingText = Boolean(prev.text && prev.text.trim());
+			if (remainingFiles.length === 0 && !hasRemainingText) {
+				if (prev.pin) {
+					onBurnCatchQueueItem?.(Number(prev.pin));
+				}
+				setIsRetrievedBurnt(true);
+				setRetrievedExpiresAt(null);
+				setRetrievedRemainingSeconds(null);
+				return null;
+			}
 			return {
 				...prev,
-				files: prev.files.filter((f: any) => f.id !== burntId),
+				files: remainingFiles,
 			};
 		});
 	};
@@ -692,10 +830,14 @@ export function TransferHub({
 					),
 				);
 			}
-			// Wipe the UI to return to the PIN entry screen
+			if (retrievedData?.pin) {
+				onBurnCatchQueueItem?.(Number(retrievedData.pin));
+			}
+			setIsRetrievedBurnt(true);
 			setRetrievedData(null);
 			setRetrievedExpiresAt(null);
 			setRetrievedRemainingSeconds(null);
+
 		} catch (err) {
 			setError("Failed to burn payload from server.");
 		} finally {
@@ -713,7 +855,15 @@ export function TransferHub({
 				textColor="primary"
 			>
 				<Tab icon={<CloudUploadIcon />} label="DROP" sx={{ py: 2 }} />
-				<Tab icon={<DownloadIcon />} label="RETRIEVE" sx={{ py: 2 }} />
+				<Tab
+					icon={<DownloadIcon />}
+					label={
+						activeCatchCount > 0
+							? `RETRIEVE (${activeCatchCount})`
+							: "RETRIEVE"
+					}
+					sx={{ py: 2 }}
+				/>
 			</Tabs>
 
 			<Box sx={{ p: 4, minHeight: 400 }}>
@@ -868,7 +1018,8 @@ export function TransferHub({
 										</IconButton>
 									</Tooltip>
 								</Box>
-								{dropRemainingSeconds !== null && (
+								{(dropRemainingSeconds !== null ||
+									dropExpiresAt === null) && (
 									<Box
 										sx={{
 											mt: 1.5,
@@ -878,17 +1029,27 @@ export function TransferHub({
 											flexWrap: "wrap",
 										}}
 									>
-										<Chip
-											icon={<TimerOutlinedIcon />}
-											label={`Expires in ${formatCountdown(dropRemainingSeconds)}`}
-											size="small"
-											color={
-												dropRemainingSeconds <= 60
-													? "warning"
-													: "success"
-											}
-											variant="outlined"
-										/>
+										{dropRemainingSeconds !== null ? (
+											<Chip
+												icon={<TimerOutlinedIcon />}
+												label={`Expires in ${formatCountdown(dropRemainingSeconds)}`}
+												size="small"
+												color={
+													dropRemainingSeconds <= 60
+														? "warning"
+														: "success"
+												}
+												variant="outlined"
+											/>
+										) : (
+											<Chip
+												icon={<TimerOutlinedIcon />}
+												label="Held until caught"
+												size="small"
+												color="success"
+												variant="outlined"
+											/>
+										)}
 										{isRetrievedByRecipient && (
 											<Chip
 												icon={<CheckIcon />}
@@ -1220,6 +1381,122 @@ export function TransferHub({
 									</Box>
 								)}
 
+								{/* Dispatch Network Target Device Picker */}
+								{dispatchSession && (
+									<Box
+										aria-label="Send to target device"
+										sx={{
+											display: "flex",
+											alignItems: "center",
+											justifyContent: "space-between",
+											flexWrap: "wrap",
+											gap: 1.5,
+											px: 1.5,
+											py: 1,
+											bgcolor: "background.default",
+											borderRadius: 2,
+										}}
+									>
+										<Box
+											sx={{
+												display: "flex",
+												alignItems: "center",
+												gap: 1,
+											}}
+										>
+											<HubIcon
+												fontSize="small"
+												color="primary"
+											/>
+											<Typography
+												variant="body2"
+												color="text.secondary"
+											>
+												Send to:
+											</Typography>
+										</Box>
+										<Box
+											sx={{
+												display: "flex",
+												gap: 1,
+												flexWrap: "wrap",
+											}}
+										>
+											<Chip
+												label="Anyone with PIN"
+												size="small"
+												color={
+													effectiveTargetDevice === ""
+														? "primary"
+														: "default"
+												}
+												variant={
+													effectiveTargetDevice === ""
+														? "filled"
+														: "outlined"
+												}
+												onClick={() =>
+													setSelectedTargetDevice("")
+												}
+												disabled={isLoading}
+												aria-pressed={
+													effectiveTargetDevice === ""
+												}
+												sx={{
+													fontWeight:
+														effectiveTargetDevice ===
+														""
+															? "bold"
+															: "normal",
+												}}
+											/>
+											{targetableDevices.map(
+												(devName) => {
+													const isSelected =
+														effectiveTargetDevice
+															.trim()
+															.toLowerCase() ===
+														devName
+															.trim()
+															.toLowerCase();
+													return (
+														<Chip
+															key={devName}
+															label={devName}
+															size="small"
+															color={
+																isSelected
+																	? "primary"
+																	: "default"
+															}
+															variant={
+																isSelected
+																	? "filled"
+																	: "outlined"
+															}
+															onClick={() =>
+																setSelectedTargetDevice(
+																	devName,
+																)
+															}
+															disabled={isLoading}
+															aria-pressed={
+																isSelected
+															}
+															sx={{
+																fontWeight:
+																	isSelected
+																		? "bold"
+																		: "normal",
+															}}
+														/>
+													);
+												},
+											)}
+										</Box>
+									</Box>
+								)}
+
 								{/* Ephemeral Expiry Duration Selector */}
 								<Box
 									sx={{
@@ -1252,47 +1529,117 @@ export function TransferHub({
 											Auto-burn after:
 										</Typography>
 									</Box>
-									<Box sx={{ display: "flex", gap: 1 }}>
-										{ANONYMOUS_EXPIRY_OPTIONS.map(
-											(mins) => {
-												const isSelected =
-													expiryMinutes === mins;
-												return (
-													<Chip
-														key={mins}
-														label={`${mins} mins`}
-														size="small"
-														color={
-															isSelected
-																? "primary"
-																: "default"
-														}
-														variant={
-															isSelected
-																? "filled"
-																: "outlined"
-														}
-														onClick={() =>
-															setExpiryMinutes(
-																mins,
-															)
-														}
-														disabled={isLoading}
-														aria-pressed={
-															isSelected
-														}
-														sx={{
-															fontWeight:
-																isSelected
-																	? "bold"
-																	: "normal",
-														}}
-													/>
-												);
-											},
-										)}
+									<Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+										{dispatchSession && effectiveTargetDevice
+											? TARGETED_EXPIRY_OPTIONS.map(
+													(option) => {
+														const isSelected =
+															targetedExpiryMinutes ===
+															option.value;
+														return (
+															<Chip
+																key={
+																	option.value
+																}
+																label={
+																	option.label
+																}
+																size="small"
+																color={
+																	isSelected
+																		? "primary"
+																		: "default"
+																}
+																variant={
+																	isSelected
+																		? "filled"
+																		: "outlined"
+																}
+																onClick={() =>
+																	setTargetedExpiryMinutes(
+																		option.value,
+																	)
+																}
+																disabled={
+																	isLoading
+																}
+																aria-pressed={
+																	isSelected
+																}
+																sx={{
+																	fontWeight:
+																		isSelected
+																			? "bold"
+																			: "normal",
+																}}
+															/>
+														);
+													},
+												)
+											: ANONYMOUS_EXPIRY_OPTIONS.map(
+													(mins) => {
+														const isSelected =
+															expiryMinutes ===
+															mins;
+														return (
+															<Chip
+																key={mins}
+																label={`${mins} mins`}
+																size="small"
+																color={
+																	isSelected
+																		? "primary"
+																		: "default"
+																}
+																variant={
+																	isSelected
+																		? "filled"
+																		: "outlined"
+																}
+																onClick={() =>
+																	setExpiryMinutes(
+																		mins,
+																	)
+																}
+																disabled={
+																	isLoading
+																}
+																aria-pressed={
+																	isSelected
+																}
+																sx={{
+																	fontWeight:
+																		isSelected
+																			? "bold"
+																			: "normal",
+																}}
+															/>
+														);
+													},
+												)}
 									</Box>
 								</Box>
+
+								<InFlightDropsSection
+									items={inFlightDrops}
+									onCancelled={(cancelledPin) => {
+										onCancelInFlightDrop?.(cancelledPin);
+										if (
+											generatedPin ===
+											String(cancelledPin)
+										) {
+											setGeneratedPin(null);
+											setBurnToken(null);
+											setDropExpiresAt(null);
+											setDropRemainingSeconds(null);
+										}
+									}}
+									onDismissCaught={(caughtPin) =>
+										onDismissInFlightDrop?.(caughtPin)
+									}
+									onUnauthorised={onUnauthorized}
+									onRateLimited={onRateLimited}
+								/>
 
 								<Box sx={{ position: "relative", mt: 1 }}>
 									<Button
@@ -1309,7 +1656,9 @@ export function TransferHub({
 									>
 										{isLoading
 											? `Uploading... ${uploadProgress}%`
-											: "Chuck It"}
+											: effectiveTargetDevice
+												? `Dispatch to ${effectiveTargetDevice}`
+												: "Chuck It"}
 									</Button>
 									{isLoading && (
 										<LinearProgress
@@ -1340,7 +1689,65 @@ export function TransferHub({
 							animation: "fadeIn 0.3s ease-in",
 						}}
 					>
-						{retrievedData ? (
+						{isRetrievedBurnt ? (
+							<Alert
+								severity="warning"
+								icon={false}
+								sx={{
+									"& .MuiAlert-message": {
+										width: "100%",
+										textAlign: "center",
+									},
+								}}
+							>
+								<Box
+									sx={{
+										display: "flex",
+										flexDirection: "column",
+										alignItems: "center",
+										py: 2,
+										gap: 1.5,
+									}}
+								>
+									<LocalFireDepartmentIcon
+										sx={{
+											fontSize: 56,
+											color: "error.main",
+										}}
+									/>
+									<Typography
+										variant="h5"
+										sx={{
+											fontWeight: "bold",
+											color: "error.main",
+										}}
+									>
+										Drop Burnt
+									</Typography>
+									<Typography
+										variant="body1"
+										color="text.secondary"
+										sx={{ maxWidth: 420 }}
+									>
+										This drop has been burnt and permanently purged from the server.
+									</Typography>
+									<Box sx={{ mt: 2 }}>
+										<Button
+											variant="outlined"
+											color="primary"
+											onClick={() => {
+												setIsRetrievedBurnt(false);
+												setRetrievedData(null);
+												setRetrievedExpiresAt(null);
+												setRetrievedRemainingSeconds(null);
+											}}
+										>
+											Catch Another
+										</Button>
+									</Box>
+								</Box>
+							</Alert>
+						) : retrievedData ? (
 							<Box sx={{ textAlign: "left" }}>
 								<Box
 									sx={{
@@ -1449,6 +1856,50 @@ export function TransferHub({
 													<DownloadIcon fontSize="small" />
 												</IconButton>
 											</Tooltip>
+											<Tooltip
+												title={
+													textWrapEnabled
+														? "Disable word wrap"
+														: "Enable word wrap"
+												}
+												placement="top"
+											>
+												<IconButton
+													onClick={() =>
+														setTextWrapEnabled(
+															(prev) => !prev,
+														)
+													}
+													size="small"
+													color={
+														textWrapEnabled
+															? "primary"
+															: "default"
+													}
+													aria-label={
+														textWrapEnabled
+															? "Disable word wrap"
+															: "Enable word wrap"
+													}
+												>
+													<WrapTextIcon fontSize="small" />
+												</IconButton>
+											</Tooltip>
+											<Tooltip
+												title="View full screen"
+												placement="top"
+											>
+												<IconButton
+													onClick={() =>
+														setIsTextModalOpen(true)
+													}
+													size="small"
+													color="default"
+													aria-label="View full screen"
+												>
+													<OpenInFullIcon fontSize="small" />
+												</IconButton>
+											</Tooltip>
 										</Box>
 										<Box
 											component="pre"
@@ -1460,18 +1911,37 @@ export function TransferHub({
 													'Consolas, Monaco, "Courier New", monospace',
 												fontSize: "0.875rem",
 												lineHeight: 1.6,
-												whiteSpace: "pre",
-												overflowX: "auto",
+												whiteSpace: textWrapEnabled
+													? "pre-wrap"
+													: "pre",
+												wordBreak: textWrapEnabled
+													? "break-word"
+													: "normal",
+												overflowX: textWrapEnabled
+													? "hidden"
+													: "auto",
+
 												overflowY: "auto",
 												maxHeight: "280px",
 												tabSize: 4,
 											}}
 										>
-											{retrievedData.text}
+											{retrievedData.text.replace(
+												/\r(?!\n)/g,
+												"\n",
+											)}
 										</Box>
 									</Paper>
 								)}
 
+								<TextPreviewDialog
+									open={isTextModalOpen}
+									fileName={`Drop #${retrievedData.pin ?? ""} – Text Payload`}
+									text={retrievedData.text ?? ""}
+									onClose={() =>
+										setIsTextModalOpen(false)
+									}
+								/>
 								{retrievedData.files &&
 									retrievedData.files.length > 0 && (
 										<>
@@ -1602,6 +2072,7 @@ export function TransferHub({
 											setRetrievedData(null);
 											setRetrievedExpiresAt(null);
 											setRetrievedRemainingSeconds(null);
+
 										}}
 									>
 										Catch Another
@@ -1630,6 +2101,35 @@ export function TransferHub({
 								</Box>
 							</Box>
 						) : (
+							<Box
+							>
+								<CatchQueueSection
+									items={catchQueue}
+									onInspectDrop={(targetPin) => {
+										onMarkCatchQueueDownloaded?.(
+											Number(targetPin),
+										);
+										void retrieveDropByPin(targetPin);
+									}}
+									onMarkDownloaded={(downloadedPin) =>
+										onMarkCatchQueueDownloaded?.(
+											downloadedPin,
+										)
+									}
+									onBurned={(burnedPin) =>
+										onBurnCatchQueueItem?.(burnedPin)
+									}
+									onDismissCancelled={(cancelledPin) =>
+										onDismissCancelledCatchQueueItem?.(
+											cancelledPin,
+										)
+									}
+									onUnauthorised={onUnauthorized}
+									onRateLimited={onRateLimited}
+								/>
+							</Box>
+						)}
+						{!isRetrievedBurnt && !retrievedData && (
 							<Box
 								component="form"
 								onSubmit={handleRetrieveSubmit}
@@ -1778,4 +2278,3 @@ export function TransferHub({
 		</Paper>
 	);
 }
-

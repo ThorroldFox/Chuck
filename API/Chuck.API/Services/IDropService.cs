@@ -1,4 +1,5 @@
 using Chuck.API.Models;
+using Chuck.API.Models.Requests;
 
 namespace Chuck.API.Services;
 
@@ -11,8 +12,21 @@ public interface IDropService
 	 */
 	long MaxPayloadSizeBytes { get; }
 
-	Task<(int Pin, string BurnToken)> CreateDropAsync(DropRequest request);
+	/**
+	 * <summary>
+	 * Absolute path to the configured on-disk drop storage directory.
+	 * </summary>
+	 */
+	string DiskStoragePath { get; }
+
+	Task<(int Pin, string BurnToken)> CreateDropAsync(
+		DropRequest request,
+		TimeSpan? ttlOverride = null,
+		bool infiniteExpiry = false,
+		Dictionary<string, string>? metadata = null);
 	DropPayload? GetDrop(int pin);
+	IReadOnlyList<DropPayload> GetActiveDrops();
+	void SaveDropMetadata(DropPayload payload);
 	string GetPhysicalFilePath(string fileId);
 	bool PayloadFileExists(string fileId);
 	bool SidecarExists(int pin);

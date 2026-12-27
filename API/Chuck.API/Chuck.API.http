@@ -16,8 +16,8 @@ GET {{Chuck.API_HostAddress}}/openapi/v1.json
 Accept: application/json
 
 ### 0b. Query Instance Configuration
-# Returns { "isPasscodeProtected": bool, "maxPayloadSizeBytes": long } so clients can enforce the instance's configured upload limit
-# (ChuckSettings__MaxPayloadSizeBytes) instead of assuming a hardcoded value.
+# Returns { "isPasscodeProtected": bool, "maxPayloadSizeBytes": long, "capabilities": string[] } so clients can enforce the instance's configured upload limit
+# (ChuckSettings__MaxPayloadSizeBytes) and discover enabled optional capabilities instead of assuming hardcoded values.
 # If ChuckSettings__AllowedNetworks is configured and your client address is not covered, every /api route (this one included)
 # responds 403 { "code": "network_restricted", "message": "..." }.
 GET {{Chuck.API_HostAddress}}/api/v1/config

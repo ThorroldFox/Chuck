@@ -10,8 +10,8 @@ Security updates and patches are actively maintained for the latest release:
 
 | Version | Supported |
 | :--- | :--- |
-| `v1.0.x` | :white_check_mark: |
-| `< v1.0` | :x: |
+| `v2.0.x` | :white_check_mark: |
+| `< v2.0` | :x: |
 
 ---
 
@@ -34,7 +34,7 @@ If viewing this repository on GitHub, navigate to the **Security** tab and click
 
 To help us investigate and remediate the issue quickly, please include:
 1. **Description:** A concise explanation of the vulnerability and its potential impact.
-2. **Affected Components:** The affected endpoints, routes, or UI components (e.g. `POST /api/drops`, WebSocket relay, PIN rate limiter).
+2. **Affected Components:** The affected endpoints, routes, or UI components (e.g. `POST /api/v1/drops`, PIN rate limiter).
 3. **Reproduction Steps:** Detailed steps, curl commands, or script snippets to reliably reproduce the behaviour.
 4. **Proof of Concept (PoC):** Sample payloads or screenshots demonstrating the exploit (sanitised of sensitive personal data).
 5. **Mitigation Suggestions:** Any potential architectural or code-level mitigations you have identified.

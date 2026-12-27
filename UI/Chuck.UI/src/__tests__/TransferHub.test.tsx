@@ -642,4 +642,205 @@ describe("TransferHub", () => {
 			globalThis.XMLHttpRequest = OriginalXHR;
 		}
 	});
+
+	it("transitions to 'Drop Burnt' and hides the countdown timer when the last file in a drop is burnt", async () => {
+		const user = userEvent.setup();
+		const onBurnCatchQueueItem = vi.fn();
+		const mockFetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === "/api/v1/drops/4321") {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => ({
+						text: "",
+						expiresAt: new Date(Date.now() + 600000).toISOString(),
+						burnUrl: "/api/v1/drops/4321",
+						files: [
+							{
+								id: "file-123",
+								originalName: "test.pdf",
+								sizeBytes: 1024,
+								contentType: "application/pdf",
+								downloadUrl: "/api/v1/drops/4321/files/file-123",
+								burnUrl: "/api/v1/drops/4321/files/file-123",
+							},
+						],
+					}),
+				} as Response;
+			}
+			if (url === "/api/v1/drops/4321/files/file-123" && init?.method === "DELETE") {
+				return { ok: true, status: 200, json: async () => ({ message: "Burnt" }) } as Response;
+			}
+			return { ok: false, status: 404 } as Response;
+		});
+		globalThis.fetch = mockFetch;
+
+		render(<TransferHub onBurnCatchQueueItem={onBurnCatchQueueItem} />);
+
+		// Switch to Retrieve tab
+		await user.click(screen.getByRole("tab", { name: /retrieve/i }));
+		const pinInput = screen.getByPlaceholderText("e.g. 1234");
+		await user.type(pinInput, "4321{Enter}");
+
+		await waitFor(() => {
+			expect(screen.getByText("Payload Caught!")).toBeInTheDocument();
+			expect(screen.getByText(/expires in/i)).toBeInTheDocument();
+			expect(screen.getByText("test.pdf")).toBeInTheDocument();
+		});
+
+		// Click the burn button on the file row
+		const burnFileButton = screen.getByRole("button", { name: /burn file/i });
+		await user.click(burnFileButton);
+
+		// Two-step confirmation for direct burn before download: "Burn Now"
+		const confirmBurnButton = await screen.findByRole("button", { name: /confirm burn/i });
+		await user.click(confirmBurnButton);
+
+		await waitFor(() => {
+			expect(screen.getByText("Drop Burnt")).toBeInTheDocument();
+			expect(
+				screen.getByText("This drop has been burnt and permanently purged from the server."),
+			).toBeInTheDocument();
+			expect(screen.queryByText("Payload Caught!")).not.toBeInTheDocument();
+			expect(screen.queryByText(/expires in/i)).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /burn drop/i })).not.toBeInTheDocument();
+			expect(onBurnCatchQueueItem).toHaveBeenCalledWith(4321);
+		});
+
+		// Clicking "Catch Another" resets back to PIN entry
+		await user.click(screen.getByRole("button", { name: /catch another/i }));
+		expect(screen.getByPlaceholderText("e.g. 1234")).toBeInTheDocument();
+		expect(screen.queryByText("Drop Burnt")).not.toBeInTheDocument();
+	});
+
+	it("transitions to 'Drop Burnt' and hides the countdown timer when clicking Burn Drop", async () => {
+		const user = userEvent.setup();
+		const onBurnCatchQueueItem = vi.fn();
+		const mockFetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+			if (url === "/api/v1/drops/7777") {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => ({
+						text: "Sensitive secret note",
+						expiresAt: new Date(Date.now() + 600000).toISOString(),
+						burnUrl: "/api/v1/drops/7777",
+						files: [],
+					}),
+				} as Response;
+			}
+			if (url === "/api/v1/drops/7777" && init?.method === "DELETE") {
+				return { ok: true, status: 200, json: async () => ({ message: "Burnt" }) } as Response;
+			}
+			return { ok: false, status: 404 } as Response;
+		});
+		globalThis.fetch = mockFetch;
+
+		render(<TransferHub onBurnCatchQueueItem={onBurnCatchQueueItem} />);
+
+		// Switch to Retrieve tab
+		await user.click(screen.getByRole("tab", { name: /retrieve/i }));
+		const pinInput = screen.getByPlaceholderText("e.g. 1234");
+		await user.type(pinInput, "7777{Enter}");
+
+		await waitFor(() => {
+			expect(screen.getByText("Payload Caught!")).toBeInTheDocument();
+			expect(screen.getByText(/expires in/i)).toBeInTheDocument();
+			expect(screen.getByText("Sensitive secret note")).toBeInTheDocument();
+		});
+
+		const burnDropButton = screen.getByRole("button", { name: /burn drop/i });
+		await user.click(burnDropButton);
+
+		await waitFor(() => {
+			expect(screen.getByText("Drop Burnt")).toBeInTheDocument();
+			expect(
+				screen.getByText("This drop has been burnt and permanently purged from the server."),
+			).toBeInTheDocument();
+			expect(screen.queryByText("Payload Caught!")).not.toBeInTheDocument();
+			expect(screen.queryByText(/expires in/i)).not.toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: /burn drop/i })).not.toBeInTheDocument();
+			expect(onBurnCatchQueueItem).toHaveBeenCalledWith(7777);
+		});
+	});
+
+	it("renders Payload Caught with no countdown badge when retrieved drop has expiresAt: null", async () => {
+		const user = userEvent.setup();
+		const mockFetch = vi.fn().mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: async () => ({
+				text: "Non-expiring payload",
+				expiresAt: null,
+				burnUrl: "/api/v1/drops/8181",
+				files: [],
+			}),
+		} as Response);
+		globalThis.fetch = mockFetch;
+
+		render(<TransferHub />);
+
+		await user.click(screen.getByRole("tab", { name: /retrieve/i }));
+		const pinInput = screen.getByPlaceholderText("e.g. 1234");
+		await user.type(pinInput, "8181{Enter}");
+
+		await waitFor(() => {
+			expect(screen.getByText("Payload Caught!")).toBeInTheDocument();
+			expect(screen.getByText("Non-expiring payload")).toBeInTheDocument();
+		});
+		expect(screen.queryByText(/expires in/i)).not.toBeInTheDocument();
+	});
+
+	it("renders 'Held until caught' when targeted drop creation returns null expiry fields", async () => {
+		const user = userEvent.setup();
+		const OriginalXHR = globalThis.XMLHttpRequest;
+		class MockXHR {
+			status = 201;
+			responseText = JSON.stringify({
+				pin: "9090",
+				expiresInMinutes: null,
+				expiresAt: null,
+				burnToken: "token-inf",
+			});
+			upload = { onprogress: null as any };
+			onload: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			open = vi.fn();
+			setRequestHeader = vi.fn();
+			send = vi.fn(() => {
+				if (this.onload) this.onload();
+			});
+		}
+		globalThis.XMLHttpRequest = MockXHR as any;
+
+		try {
+			render(
+				<TransferHub
+					dispatchSession={{
+						channelHash:
+							"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+						deviceName: "Work Browser",
+						deviceId: "dev-work-browser",
+						remembered: false,
+					}}
+					targetableDevices={["Home PC"]}
+				/>,
+			);
+
+			await user.click(screen.getByRole("button", { name: "Home PC" }));
+			const memoInput = screen.getByPlaceholderText(/paste text here/i);
+			await user.type(memoInput, "Until caught snippet");
+			await user.click(
+				screen.getByRole("button", { name: /dispatch to home pc/i }),
+			);
+
+			await waitFor(() => {
+				expect(screen.getByText("9090")).toBeInTheDocument();
+				expect(screen.getByText("Held until caught")).toBeInTheDocument();
+			});
+			expect(screen.queryByText(/expires in/i)).not.toBeInTheDocument();
+		} finally {
+			globalThis.XMLHttpRequest = OriginalXHR;
+		}
+	});
 });

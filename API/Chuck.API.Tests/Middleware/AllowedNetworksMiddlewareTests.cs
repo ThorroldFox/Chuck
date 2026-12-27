@@ -84,6 +84,10 @@ public class AllowedNetworksMiddlewareTests
 	public async Task InvokeAsync_DoesNotImplicitlyExemptLoopback()
 	{
 		// A same-host reverse proxy that fails to forward client headers must not open the whole instance.
+		var (wsNext, wsContext) = await InvokeAsync("192.168.1.0/24", "/ws/v1/stream", "203.0.113.50");
+		Assert.False(wsNext);
+		Assert.Equal(StatusCodes.Status403Forbidden, wsContext.Response.StatusCode);
+
 		var (nextCalled, context) = await InvokeAsync("192.168.1.0/24", "/api/v1/config", "127.0.0.1");
 
 		Assert.False(nextCalled);

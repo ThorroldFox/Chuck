@@ -28,15 +28,24 @@ import CloudUploadIcon from "@mui/icons-material/CloudUpload";
 import VpnKeyIcon from "@mui/icons-material/VpnKey";
 import LocalFireDepartmentIcon from "@mui/icons-material/LocalFireDepartment";
 import LockOutlinedIcon from "@mui/icons-material/LockOutlined";
+import HubIcon from "@mui/icons-material/Hub";
+import LinkOffIcon from "@mui/icons-material/LinkOff";
 import chuckIcon from "../assets/chuck_icon.png";
 import tfoxLogo from "../assets/tfox_logo_small.png";
 import chuckJpg from "../assets/chuck.jpg";
+import type { DispatchSession } from "../utils/dispatchStorage";
 
 interface NavigationDrawerProps {
 	open: boolean;
 	onClose: () => void;
 	isPasscodeProtected?: boolean;
 	onLockInstance?: () => void;
+	isDispatchSupported?: boolean;
+	dispatchSession?: DispatchSession | null;
+	isDispatchConnected?: boolean;
+	connectedDevices?: string[];
+	onOpenJoinNetwork?: () => void;
+	onLeaveNetwork?: () => void;
 }
 
 export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
@@ -44,6 +53,12 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 	onClose,
 	isPasscodeProtected,
 	onLockInstance,
+	isDispatchSupported = false,
+	dispatchSession,
+	isDispatchConnected = false,
+	connectedDevices = [],
+	onOpenJoinNetwork,
+	onLeaveNetwork,
 }) => {
 	const [activeModal, setActiveModal] = useState<
 		"help" | "about" | "privacy" | null
@@ -113,7 +128,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 									CHUCK
 								</Typography>
 								<Chip
-									label="v1.0.7"
+									label="v2.0.0"
 									size="small"
 									variant="outlined"
 									color="primary"
@@ -138,6 +153,137 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 				</Box>
 
 				<Divider />
+
+				{/* Dispatch Network Pairing Status / Action */}
+				{(dispatchSession || onOpenJoinNetwork) && (
+					<>
+						<List sx={{ px: 1, py: 1.5 }}>
+							{dispatchSession ? (
+								<>
+									<ListItem sx={{ px: 2, py: 1, display: "block" }}>
+										<Box
+											sx={{
+												display: "flex",
+												alignItems: "center",
+												justifyContent: "space-between",
+												mb: 0.5,
+											}}
+										>
+											<Box
+												sx={{
+													display: "flex",
+													alignItems: "center",
+													gap: 1,
+												}}
+											>
+												<HubIcon
+													fontSize="small"
+													color={isDispatchConnected ? "success" : "warning"}
+												/>
+												<Typography
+													variant="body2"
+													sx={{ fontWeight: 700 }}
+												>
+													Dispatch Network
+												</Typography>
+											</Box>
+											<Chip
+												label={isDispatchConnected ? "Paired" : "Reconnecting"}
+												size="small"
+												color={isDispatchConnected ? "success" : "warning"}
+												variant="outlined"
+												sx={{ height: 20, fontSize: "0.65rem", fontWeight: 600 }}
+											/>
+										</Box>
+										<Typography
+											variant="caption"
+											color="text.secondary"
+											sx={{ display: "block" }}
+										>
+											Active device:{" "}
+											<strong>{dispatchSession.deviceName}</strong>
+										</Typography>
+										{connectedDevices.length > 0 && (
+											<Typography
+												variant="caption"
+												color="text.secondary"
+												sx={{ display: "block", mt: 0.25 }}
+											>
+												Online devices: {connectedDevices.length}
+											</Typography>
+										)}
+									</ListItem>
+
+									{onLeaveNetwork && (
+										<ListItem disablePadding>
+											<ListItemButton
+												onClick={() => {
+													onClose();
+													onLeaveNetwork();
+												}}
+												sx={{ borderRadius: 1.5, mt: 0.5 }}
+											>
+												<ListItemIcon
+													sx={{ minWidth: 40, color: "error.main" }}
+												>
+													<LinkOffIcon fontSize="small" />
+												</ListItemIcon>
+												<ListItemText
+													primary="Leave Dispatch Network"
+													slotProps={{
+														primary: {
+															sx: {
+																typography: "body2",
+																fontWeight: 600,
+																color: "error.main",
+															},
+														},
+														secondary: {
+															sx: { typography: "caption" },
+														},
+													}}
+													secondary="Unlink this browser session"
+												/>
+											</ListItemButton>
+										</ListItem>
+									)}
+								</>
+							) : (
+								<ListItem disablePadding>
+									<ListItemButton
+										onClick={() => {
+											onClose();
+											onOpenJoinNetwork?.();
+										}}
+										sx={{ borderRadius: 1.5 }}
+									>
+										<ListItemIcon
+											sx={{ minWidth: 40, color: "primary.main" }}
+										>
+											<HubIcon fontSize="small" />
+										</ListItemIcon>
+										<ListItemText
+											primary="Join Dispatch Network"
+											slotProps={{
+												primary: {
+													sx: {
+														typography: "body2",
+														fontWeight: 600,
+													},
+												},
+												secondary: {
+													sx: { typography: "caption" },
+												},
+											}}
+											secondary="Link with a 6-digit pairing code"
+										/>
+									</ListItemButton>
+								</ListItem>
+							)}
+						</List>
+						<Divider sx={{ mx: 2 }} />
+					</>
+				)}
 
 				{/* Navigation List */}
 				<List sx={{ px: 1, py: 1.5 }}>
@@ -266,6 +412,37 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 					<ListItem disablePadding>
 						<ListItemButton
 							component="a"
+							href="https://docs.thorroldfox.com/chuck"
+							target="_blank"
+							rel="noopener noreferrer"
+							sx={{ borderRadius: 1.5, mb: 0.5 }}
+						>
+							<ListItemIcon
+								sx={{ minWidth: 40, color: "text.secondary" }}
+							>
+								<OpenInNewIcon fontSize="small" />
+							</ListItemIcon>
+							<ListItemText
+								primary="Documentation"
+								slotProps={{
+									primary: {
+										sx: {
+											typography: "body2",
+											fontWeight: 600,
+										},
+									},
+									secondary: {
+										sx: { typography: "caption" },
+									},
+								}}
+								secondary="docs.thorroldfox.com/chuck"
+							/>
+						</ListItemButton>
+					</ListItem>
+
+					<ListItem disablePadding>
+						<ListItemButton
+							component="a"
 							href="https://www.thorroldfox.com/"
 							target="_blank"
 							rel="noopener noreferrer"
@@ -340,7 +517,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 						color="text.secondary"
 						sx={{ display: "block" }}
 					>
-						Chuck v1.0.7 • Steadfast Courier
+						Chuck v2.0.0 • Dispatch Courier
 					</Typography>
 					<Typography
 						variant="caption"
@@ -457,16 +634,18 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 									variant="subtitle2"
 									sx={{ fontWeight: "bold" }}
 								>
-									2. Share PIN or Scan QR
+									{isDispatchSupported
+										? "2. Share PIN, Scan QR, or Dispatch"
+										: "2. Share PIN or Scan QR"}
 								</Typography>
 								<Typography
 									variant="body2"
 									color="text.secondary"
 								>
 									Chuck generates a temporary 4-digit PIN, a
-									scannable QR code, and a Quick-Catch link
-									for instant retrieval on your destination
-									device.
+									scannable QR code, and a Quick-Catch link.
+									{isDispatchSupported &&
+										" On Chuck Pro servers, you can also link your Dispatch Network to route drops directly to paired devices without typing a PIN."}
 								</Typography>
 							</Box>
 						</Box>
@@ -507,6 +686,27 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 								</Typography>
 							</Box>
 						</Box>
+
+						{isDispatchSupported && (
+							<Box
+								sx={{
+									p: 1.5,
+									bgcolor: "action.hover",
+									borderRadius: 1.5,
+								}}
+							>
+								<Typography
+									variant="caption"
+									color="text.secondary"
+									sx={{ display: "block" }}
+								>
+									🔗 <strong>Dispatch Network (Chuck Pro):</strong>{" "}
+									Link your trusted devices using a 6-digit pairing
+									code to push targeted drops straight into a
+									recipient device&apos;s Catch Queue in real time.
+								</Typography>
+							</Box>
+						)}
 
 						<Box
 							sx={{
@@ -657,6 +857,25 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 							they expire or are burnt.
 						</Typography>
 
+						{isDispatchSupported && (
+							<>
+								<Typography
+									variant="subtitle2"
+									color="primary"
+									sx={{ fontWeight: "bold" }}
+								>
+									The Dispatch Network (Chuck Pro)
+								</Typography>
+								<Typography variant="body2" color="text.secondary">
+									Available on Chuck Pro instances: link your personal
+									devices with a one-time 6-digit pairing code to skip
+									manual PIN entry. Send drops straight to a chosen
+									device&apos;s Catch Queue—complete with offline
+									queuing and pre-retrieval cancellation.
+								</Typography>
+							</>
+						)}
+
 						<Typography
 							variant="subtitle2"
 							color="primary"
@@ -729,6 +948,27 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 								anonymous.
 							</Typography>
 						</Box>
+
+						{isDispatchSupported && (
+							<Box>
+								<Typography
+									variant="subtitle2"
+									sx={{ fontWeight: "bold" }}
+									gutterBottom
+								>
+									Blind Cryptographic Relay (Chuck Pro)
+								</Typography>
+								<Typography variant="body2" color="text.secondary">
+									When using the Dispatch Network on Chuck Pro,
+									devices link without user accounts or cloud
+									identity providers. Peers are grouped strictly by
+									a one-way cryptographic channel hash, and browser
+									pairing uses temporary tab memory by
+									default—closing the tab immediately unlinks the
+									browser unless you choose to stay paired.
+								</Typography>
+							</Box>
+						)}
 
 						<Box>
 							<Typography

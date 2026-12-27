@@ -8,44 +8,64 @@ import {
 	DialogActions,
 	DialogContent,
 	DialogTitle,
+	IconButton,
+	Tooltip,
+	Typography,
 } from "@mui/material";
 import CheckIcon from "@mui/icons-material/Check";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import WrapTextIcon from "@mui/icons-material/WrapText";
 
 export interface TextPreviewDialogProps {
 	open: boolean;
 	fileName: string;
-	loadText: () => Promise<string>;
+	loadText?: () => Promise<string>;
+	text?: string;
 	onClose: () => void;
 }
 
 /**
- * Modal dialog that previews a retrieved plain text, code, or configuration file inline
- * and offers a one-click "Copy Text" action. The text content is fetched lazily only once
- * the dialog opens, without writing to the user's Downloads directory.
+ * Modal dialogue that previews a retrieved plain text, code, or configuration payload inline
+ * and offers a one-click "Copy Text" action and word-wrap toggle. The text content can either
+ * be supplied directly via `text` or fetched lazily via `loadText` without writing to the user's Downloads folder.
  */
 export function TextPreviewDialog({
 	open,
 	fileName,
 	loadText,
+	text,
 	onClose,
 }: TextPreviewDialogProps) {
-	const [textContent, setTextContent] = useState<string | null>(null);
+	const [textContent, setTextContent] = useState<string | null>(text ?? null);
 	const [loadFailed, setLoadFailed] = useState(false);
 	const [copied, setCopied] = useState(false);
+	const [wrapLines, setWrapLines] = useState(true);
 
 	useEffect(() => {
 		if (!open) return;
 
+		setCopied(false);
+
+		if (typeof text === "string") {
+			setTextContent(text);
+			setLoadFailed(false);
+			return;
+		}
+
+		if (!loadText) {
+			setTextContent("");
+			setLoadFailed(false);
+			return;
+		}
+
 		let cancelled = false;
 		setTextContent(null);
 		setLoadFailed(false);
-		setCopied(false);
 
 		loadText()
-			.then((text) => {
+			.then((loaded) => {
 				if (!cancelled) {
-					setTextContent(text);
+					setTextContent(loaded);
 				}
 			})
 			.catch(() => {
@@ -57,7 +77,7 @@ export function TextPreviewDialog({
 		return () => {
 			cancelled = true;
 		};
-	}, [open, loadText]);
+	}, [open, loadText, text]);
 
 	const handleCopy = async () => {
 		if (!textContent) return;
@@ -70,6 +90,9 @@ export function TextPreviewDialog({
 		}
 	};
 
+	const lineCount = textContent ? textContent.split(/\r\n|\r|\n/).length : 0;
+	const charCount = textContent ? textContent.length : 0;
+
 	return (
 		<Dialog
 			open={open}
@@ -81,18 +104,55 @@ export function TextPreviewDialog({
 			<DialogTitle
 				id="text-preview-title"
 				sx={{
-					whiteSpace: "nowrap",
-					overflow: "hidden",
-					textOverflow: "ellipsis",
+					display: "flex",
+					alignItems: "center",
+					justifyContent: "space-between",
+					gap: 1.5,
+					flexWrap: "wrap",
+					pb: 1,
 				}}
 			>
-				{fileName}
+				<Box sx={{ minWidth: 0, flex: "1 1 auto" }}>
+					<Typography
+						variant="h6"
+						component="div"
+						sx={{
+							whiteSpace: "nowrap",
+							overflow: "hidden",
+							textOverflow: "ellipsis",
+							fontWeight: 600,
+						}}
+					>
+						{fileName}
+					</Typography>
+					{textContent !== null && !loadFailed && (
+						<Typography variant="caption" color="text.secondary">
+							{lineCount} {lineCount === 1 ? "line" : "lines"} • {charCount} {charCount === 1 ? "character" : "characters"}
+						</Typography>
+					)}
+				</Box>
+				{textContent !== null && !loadFailed && (
+					<Tooltip
+						title={wrapLines ? "Disable word wrap" : "Enable word wrap"}
+						placement="top"
+					>
+						<IconButton
+							size="small"
+							onClick={() => setWrapLines((prev) => !prev)}
+							color={wrapLines ? "primary" : "default"}
+							aria-label={wrapLines ? "Disable word wrap" : "Enable word wrap"}
+						>
+							<WrapTextIcon fontSize="small" />
+						</IconButton>
+					</Tooltip>
+				)}
 			</DialogTitle>
 			<DialogContent
 				sx={{
 					display: "flex",
 					flexDirection: "column",
 					minHeight: 160,
+					pt: 1,
 				}}
 			>
 				{loadFailed ? (
@@ -109,8 +169,9 @@ export function TextPreviewDialog({
 								'Consolas, "Roboto Mono", "Courier New", monospace',
 							fontSize: "0.85rem",
 							lineHeight: 1.5,
-							whiteSpace: "pre-wrap",
-							wordBreak: "break-all",
+							whiteSpace: wrapLines ? "pre-wrap" : "pre",
+							wordBreak: wrapLines ? "break-word" : "normal",
+							overflowX: wrapLines ? "hidden" : "auto",
 							maxHeight: "65vh",
 							overflowY: "auto",
 							bgcolor: "background.default",
@@ -118,9 +179,10 @@ export function TextPreviewDialog({
 							borderRadius: 1,
 							border: "1px solid",
 							borderColor: "divider",
+							tabSize: 4,
 						}}
 					>
-						{textContent}
+						{textContent.replace(/\r(?!\n)/g, "\n")}
 					</Box>
 				) : (
 					<Box

@@ -1,4 +1,5 @@
 using Chuck.API.Models;
+using Chuck.API.Models.Requests;
 using Chuck.API.Models.Results;
 using Chuck.API.Orchestrators;
 using Chuck.API.Services;
@@ -181,7 +182,12 @@ public class DropsOrchestratorTests
 			TextPayload = "Secret transfer memo"
 		};
 		_dropService.CreateDropAsync(request).Returns((1234, "burn-token-xyz"));
-		_dropService.GetDrop(1234).Returns(new DropPayload { Pin = 1234, ExpiresAt = expectedExpiry });
+		_dropService.GetDrop(1234).Returns(new DropPayload
+		{
+			Pin = 1234,
+			CreatedAt = expectedExpiry.AddMinutes(-10),
+			ExpiresAt = expectedExpiry
+		});
 
 		// Act
 		var result = await _orchestrator.ProcessUploadAsync(request);
@@ -214,7 +220,7 @@ public class DropsOrchestratorTests
 
 		// Assert
 		Assert.False(result.Success);
-		Assert.Equal("Expiry duration for anonymous drops must be between 1 and 30 minutes.", result.Message);
+		Assert.Equal("Expiry duration must be between 1 and 30 minutes.", result.Message);
 		await _dropService.DidNotReceive().CreateDropAsync(Arg.Any<DropRequest>());
 	}
 
@@ -229,7 +235,12 @@ public class DropsOrchestratorTests
 			ExpiryMinutes = 30
 		};
 		_dropService.CreateDropAsync(request).Returns((7890, "burn-token-30"));
-		_dropService.GetDrop(7890).Returns(new DropPayload { Pin = 7890, ExpiresAt = expectedExpiry });
+		_dropService.GetDrop(7890).Returns(new DropPayload
+		{
+			Pin = 7890,
+			CreatedAt = expectedExpiry.AddMinutes(-30),
+			ExpiresAt = expectedExpiry
+		});
 
 		// Act
 		var result = await _orchestrator.ProcessUploadAsync(request);
@@ -239,6 +250,32 @@ public class DropsOrchestratorTests
 		Assert.Equal(7890, result.Pin);
 		Assert.Equal(30, result.ExpiresInMinutes);
 		Assert.Equal(expectedExpiry, result.ExpiresAt);
+	}
+
+	[Fact]
+	public async Task ProcessUploadAsync_WhenCreatedDropHasNullExpiresAt_ReturnsNullExpiryMetadata()
+	{
+		// Arrange
+		var request = new DropRequest
+		{
+			TextPayload = "Non-expiring drop"
+		};
+		_dropService.CreateDropAsync(request).Returns((2468, "burn-token-inf"));
+		_dropService.GetDrop(2468).Returns(new DropPayload
+		{
+			Pin = 2468,
+			CreatedAt = new DateTime(2026, 10, 18, 12, 0, 0, DateTimeKind.Utc),
+			ExpiresAt = null
+		});
+
+		// Act
+		var result = await _orchestrator.ProcessUploadAsync(request);
+
+		// Assert
+		Assert.True(result.Success);
+		Assert.Equal(2468, result.Pin);
+		Assert.Null(result.ExpiresInMinutes);
+		Assert.Null(result.ExpiresAt);
 	}
 
 	[Fact]
@@ -291,6 +328,7 @@ public class DropsOrchestratorTests
 		// Assert
 		Assert.True(result.Success);
 		Assert.Equal(payload, result.Payload);
+		_dropService.Received(1).MarkDropRetrieved(4321);
 	}
 
 	[Fact]
@@ -381,6 +419,7 @@ public class DropsOrchestratorTests
 		Assert.Equal("contract.pdf", result.OriginalName);
 		Assert.Equal("application/pdf", result.ContentType);
 		_dropService.Received(1).ExtendDropTtl(3333);
+		_dropService.Received(1).MarkDropRetrieved(3333);
 	}
 
 	[Fact]
@@ -424,6 +463,7 @@ public class DropsOrchestratorTests
 		Assert.Equal("/storage/drops/file-1", singleFile.PhysicalPath);
 		Assert.Equal("report.docx", singleFile.OriginalName);
 		_dropService.Received(1).ExtendDropTtl(6666);
+		_dropService.Received(1).MarkDropRetrieved(6666);
 	}
 
 	[Fact]

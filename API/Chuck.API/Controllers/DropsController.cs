@@ -2,7 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Caching.Memory;
 using Chuck.API.Orchestrators;
-using Chuck.API.Models;
+using Chuck.API.Models.Requests;
 using Chuck.API.Models.Responses;
 using Chuck.API.Models.Results;
 using System.IO.Compression;

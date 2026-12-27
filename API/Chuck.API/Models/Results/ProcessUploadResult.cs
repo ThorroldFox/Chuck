@@ -24,7 +24,7 @@ public sealed class ProcessUploadResult
 
 	/**
 	 * <summary>
-	 * The lifespan of the drop in minutes prior to automatic server eviction.
+	 * The lifespan of the drop in minutes prior to automatic server eviction, or <c>null</c> for non-expiring drops.
 	 * </summary>
 	 */
 	public int? ExpiresInMinutes { get; }
@@ -74,11 +74,11 @@ public sealed class ProcessUploadResult
 	 * </summary>
 	 * <param name="pin">The 4-digit numeric retrieval PIN.</param>
 	 * <param name="burnToken">The 16-byte hex cancellation token.</param>
-	 * <param name="expiresInMinutes">The duration before expiration (defaults to 10 minutes).</param>
+	 * <param name="expiresInMinutes">The duration before expiration (defaults to 10 minutes, or <c>null</c> for infinite lifetime).</param>
 	 * <param name="expiresAt">Optional exact UTC expiration timestamp.</param>
 	 * <returns>A populated successful <see cref="ProcessUploadResult"/> instance.</returns>
 	 */
-	public static ProcessUploadResult Succeeded(int pin, string burnToken, int expiresInMinutes = 10, DateTime? expiresAt = null) =>
+	public static ProcessUploadResult Succeeded(int pin, string burnToken, int? expiresInMinutes = 10, DateTime? expiresAt = null) =>
 		new(true, pin, expiresInMinutes, expiresAt, burnToken, "Drop created successfully.", UploadFailureReason.None);
 
 	/**
@@ -92,4 +92,3 @@ public sealed class ProcessUploadResult
 	public static ProcessUploadResult Failed(string message, UploadFailureReason failureReason = UploadFailureReason.InvalidRequest) =>
 		new(false, 0, null, null, null, message, failureReason);
 }
-

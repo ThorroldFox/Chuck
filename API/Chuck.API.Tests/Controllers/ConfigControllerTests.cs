@@ -71,6 +71,48 @@ public class ConfigControllerTests
 	}
 
 	[Fact]
+	public void GetConfig_WhenNoCapabilityProvidersRegistered_ReturnsEmptyCapabilities()
+	{
+		// Act
+		var result = _controller.GetConfig();
+
+		// Assert
+		var okResult = Assert.IsType<OkObjectResult>(result);
+		var response = Assert.IsType<InstanceConfigResponse>(okResult.Value);
+		Assert.Empty(response.Capabilities);
+	}
+
+	[Fact]
+	public void GetConfig_WhenCapabilityProvidersRegistered_AggregatesAndDeduplicatesCapabilities()
+	{
+		// Arrange
+		var providerA = Substitute.For<IInstanceCapabilityProvider>();
+		providerA.GetCapabilities().Returns(["feature-a", "Feature-B"]);
+
+		var providerB = Substitute.For<IInstanceCapabilityProvider>();
+		providerB.GetCapabilities().Returns(["FEATURE-A", "feature-c"]);
+
+		var controller = new ConfigController(_authService, _dropService, [providerA, providerB])
+		{
+			ControllerContext = new ControllerContext
+			{
+				HttpContext = new DefaultHttpContext()
+			}
+		};
+
+		// Act
+		var result = controller.GetConfig();
+
+		// Assert
+		var okResult = Assert.IsType<OkObjectResult>(result);
+		var response = Assert.IsType<InstanceConfigResponse>(okResult.Value);
+		Assert.Equal(3, response.Capabilities.Count);
+		Assert.Contains("feature-a", response.Capabilities);
+		Assert.Contains("Feature-B", response.Capabilities);
+		Assert.Contains("feature-c", response.Capabilities);
+	}
+
+	[Fact]
 	public void VerifyPasscode_WhenProtectionDisabled_ReturnsOk()
 	{
 		// Arrange

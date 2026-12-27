@@ -60,11 +60,11 @@ docker compose up -d
 
 ### Option 2: Offline / Air-Gapped Deployment (`.tar` Release Archive)
 
-For private homelabs or air-gapped servers without registry access, standalone container archives are attached to each [GitHub Release](https://github.com/ThorroldFox/Chuck/releases). Transfer `docker-compose.yml` and `chuck-v1.0.6.tar` to your server, then run:
+For private homelabs or air-gapped servers without registry access, standalone container archives are attached to each [GitHub Release](https://github.com/ThorroldFox/Chuck/releases). Transfer `docker-compose.yml` and `chuck-v2.0.0.tar` to your server, then run:
 
 ```bash
 # 1. Load the standalone Chuck image into Docker
-docker load -i chuck-v1.0.6.tar
+docker load -i chuck-v2.0.0.tar
 
 # 2. Launch Chuck and ClamAV in the background
 docker compose up -d
@@ -104,7 +104,7 @@ services:
     restart: unless-stopped
 
   clamav:
-    image: clamav/clamav:latest
+    image: clamav/clamav-debian:latest
     container_name: chuck-clamav
     restart: unless-stopped
     volumes:
@@ -159,11 +159,6 @@ docker compose down
 When exposing Chuck behind an Nginx reverse proxy, ensure `client_max_body_size` matches your drop payload limit and proxy buffering is disabled for chunked streaming responses:
 
 ```nginx
-map $http_upgrade $connection_upgrade {
-    default upgrade;
-    ''      close;
-}
-
 server {
     server_name chuck.example.com;
     listen 443 ssl http2;
@@ -173,9 +168,6 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
-
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
 
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

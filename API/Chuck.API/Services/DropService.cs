@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Net.Http.Headers;
 using Chuck.API.Models;
+using Chuck.API.Models.Requests;
 using nClam;
 
 namespace Chuck.API.Services;
@@ -15,7 +17,9 @@ public class DropService : IDropService
 	private readonly ILogger<DropService> _logger;
 	private readonly IClamClient? _clamClient;
 	private readonly TimeProvider _timeProvider;
+	private readonly IReadOnlyList<IBootSweepHook> _bootSweepHooks;
 	private readonly string _diskStoragePath;
+	private readonly ConcurrentDictionary<int, byte> _activePins = new();
 
 	// ClamAV
 	private readonly bool _enableVirusScanning;
@@ -40,7 +44,7 @@ public class DropService : IDropService
 
 	private const int ExpiryMinutes = 10;
 	private const int MinExpiryMinutes = 1;
-	private const int MaxAnonymousExpiryMinutes = 30;
+	private const int MaxExpiryMinutes = 30;
 	private const int MaxFileNameLength = 255;
 
 	public DropService(
@@ -48,13 +52,15 @@ public class DropService : IDropService
 		IConfiguration config,
 		ILogger<DropService> logger,
 		IClamClient? clamClient = null,
-		TimeProvider? timeProvider = null)
+		TimeProvider? timeProvider = null,
+		IEnumerable<IBootSweepHook>? bootSweepHooks = null)
 	{
 		_cache = cache;
 		_config = config;
 		_logger = logger;
 		_clamClient = clamClient;
 		_timeProvider = timeProvider ?? TimeProvider.System;
+		_bootSweepHooks = bootSweepHooks?.ToList() ?? [];
 
 		// Ensure the physical path is absolute for Kestrel's PhysicalFile() method
 		string rawPath = _config.GetValue<string>("ChuckSettings:DiskStoragePath") ?? "./app_data/drops";
@@ -80,6 +86,9 @@ public class DropService : IDropService
 
 	/** <inheritdoc /> */
 	public long MaxPayloadSizeBytes { get; }
+
+	/** <inheritdoc /> */
+	public string DiskStoragePath => _diskStoragePath;
 
 	/** <inheritdoc /> */
 	public bool HasInsufficientStorage(long incomingBytes)
@@ -108,14 +117,43 @@ public class DropService : IDropService
 		}
 	}
 
-	public async Task<(int Pin, string BurnToken)> CreateDropAsync(DropRequest request)
+	public async Task<(int Pin, string BurnToken)> CreateDropAsync(
+		DropRequest request,
+		TimeSpan? ttlOverride = null,
+		bool infiniteExpiry = false,
+		Dictionary<string, string>? metadata = null)
 	{
+		if (!infiniteExpiry && ttlOverride.HasValue && ttlOverride.Value <= TimeSpan.Zero)
+		{
+			throw new ArgumentOutOfRangeException(nameof(ttlOverride), "TTL override must be greater than zero.");
+		}
+
 		int pin = AllocateUniquePin();
 
 		var burnToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-		int expiryMinutes = request.ExpiryMinutes.HasValue
-			? Math.Clamp(request.ExpiryMinutes.Value, MinExpiryMinutes, MaxAnonymousExpiryMinutes)
-			: ExpiryMinutes;
+		DateTime nowUtc = _timeProvider.GetUtcNow().UtcDateTime;
+
+		DateTime? expiresAt;
+		TimeSpan? cacheTtl;
+
+		if (infiniteExpiry)
+		{
+			expiresAt = null;
+			cacheTtl = null;
+		}
+		else if (ttlOverride.HasValue)
+		{
+			cacheTtl = ttlOverride.Value;
+			expiresAt = nowUtc.Add(cacheTtl.Value);
+		}
+		else
+		{
+			int expiryMinutes = request.ExpiryMinutes.HasValue
+				? Math.Clamp(request.ExpiryMinutes.Value, MinExpiryMinutes, MaxExpiryMinutes)
+				: ExpiryMinutes;
+			cacheTtl = TimeSpan.FromMinutes(expiryMinutes);
+			expiresAt = nowUtc.AddMinutes(expiryMinutes);
+		}
 
 		var payload = new DropPayload
 		{
@@ -123,7 +161,9 @@ public class DropService : IDropService
 			BurnToken = burnToken,
 			TextPayload = request.TextPayload ?? string.Empty,
 			Files = new List<FileMetadata>(),
-			ExpiresAt = _timeProvider.GetUtcNow().UtcDateTime.AddMinutes(expiryMinutes)
+			CreatedAt = nowUtc,
+			ExpiresAt = expiresAt,
+			Metadata = metadata is { Count: > 0 } ? new Dictionary<string, string>(metadata) : null
 		};
 
 		if (request.Files != null && request.Files.Count > 0)
@@ -219,7 +259,7 @@ public class DropService : IDropService
 			}
 		}
 
-		SaveToCache(pin, payload, expiryMinutes);
+		SaveToCache(pin, payload, cacheTtl);
 		WriteMetaSidecar(payload);
 		return (pin, burnToken);
 	}
@@ -231,6 +271,33 @@ public class DropService : IDropService
 			return payload;
 		}
 		return null;
+	}
+
+	/** <inheritdoc /> */
+	public IReadOnlyList<DropPayload> GetActiveDrops()
+	{
+		var results = new List<DropPayload>();
+
+		foreach (int pin in _activePins.Keys)
+		{
+			if (_cache.TryGetValue(pin, out DropPayload? payload) && payload != null)
+			{
+				results.Add(payload);
+			}
+			else
+			{
+				_activePins.TryRemove(pin, out _);
+			}
+		}
+
+		return results;
+	}
+
+	/** <inheritdoc /> */
+	public void SaveDropMetadata(DropPayload payload)
+	{
+		ArgumentNullException.ThrowIfNull(payload);
+		WriteMetaSidecar(payload);
 	}
 
 	public string GetPhysicalFilePath(string fileId)
@@ -252,9 +319,20 @@ public class DropService : IDropService
 	{
 		if (_cache.TryGetValue(pin, out DropPayload? payload) && payload != null)
 		{
-			// Extend expiration time by 1 day
-			payload.ExpiresAt = _timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1440);
-			SaveToCache(pin, payload, TimeSpan.FromMinutes(1440));
+			if (!payload.ExpiresAt.HasValue)
+			{
+				return;
+			}
+
+			// Extend expiration time by 1 day (unless the existing expiry is already further in the future)
+			DateTime candidateExpiry = _timeProvider.GetUtcNow().UtcDateTime.AddMinutes(1440);
+			if (candidateExpiry > payload.ExpiresAt.Value)
+			{
+				payload.ExpiresAt = candidateExpiry;
+			}
+
+			TimeSpan remainingTtl = payload.ExpiresAt.Value - _timeProvider.GetUtcNow().UtcDateTime;
+			SaveToCache(pin, payload, remainingTtl);
 			WriteMetaSidecar(payload);
 			_logger.LogInformation("TTL extended for Drop {Pin}", pin);
 		}
@@ -280,6 +358,7 @@ public class DropService : IDropService
 				// If the drop is now completely empty (no text, no files left), purge the whole drop
 				if (payload.Files.Count == 0 && string.IsNullOrWhiteSpace(payload.TextPayload))
 				{
+					_activePins.TryRemove(pin, out _);
 					DeleteMetaSidecar(pin);
 					if (!string.IsNullOrEmpty(payload.BurnToken))
 					{
@@ -343,6 +422,8 @@ public class DropService : IDropService
 			}
 		}
 
+		_activePins.TryRemove(pin, out _);
+
 		// Delete the metadata sidecar
 		DeleteMetaSidecar(pin);
 
@@ -395,7 +476,7 @@ public class DropService : IDropService
 				var json = File.ReadAllText(metaFile);
 				var payload = JsonSerializer.Deserialize<DropPayload>(json);
 
-				if (payload == null || payload.ExpiresAt <= nowUtc)
+				if (payload == null || (payload.ExpiresAt.HasValue && payload.ExpiresAt.Value <= nowUtc))
 				{
 					_logger.LogInformation("Boot Sweep: Purging expired drop {Pin}", payload?.Pin.ToString() ?? Path.GetFileNameWithoutExtension(metaFile));
 					PurgePayloadFilesAndSidecar(payload, metaFile);
@@ -403,13 +484,18 @@ public class DropService : IDropService
 				else
 				{
 					// Valid: Track active files and re-hydrate into IMemoryCache
-					var remainingTtl = payload.ExpiresAt - nowUtc;
+					TimeSpan? remainingTtl = payload.ExpiresAt.HasValue
+						? payload.ExpiresAt.Value - nowUtc
+						: null;
 					SaveToCache(payload.Pin, payload, remainingTtl);
 					foreach (var f in payload.Files)
 					{
 						validFileIds.Add(f.Id);
 					}
-					_logger.LogInformation("Boot Sweep: Re-hydrated drop {Pin} with remaining TTL {TtlMinutes}m", payload.Pin, Math.Round(remainingTtl.TotalMinutes, 1));
+					_logger.LogInformation(
+						"Boot Sweep: Re-hydrated drop {Pin} with remaining TTL {Ttl}",
+						payload.Pin,
+						remainingTtl.HasValue ? $"{Math.Round(remainingTtl.Value.TotalMinutes, 1)}m" : "infinite");
 				}
 			}
 			catch (Exception ex)
@@ -417,6 +503,12 @@ public class DropService : IDropService
 				_logger.LogWarning(ex, "Boot Sweep: Corrupt metadata sidecar {MetaFile}. Purging.", metaFile);
 				try { File.Delete(metaFile); } catch { /* Ignore */ }
 			}
+		}
+
+		// Invoke registered boot sweep hooks after sidecar re-hydration and prior to orphan shredding
+		foreach (var hook in _bootSweepHooks)
+		{
+			hook.OnBootSweep(_diskStoragePath, nowUtc, validFileIds);
 		}
 
 		// Shred orphaned binary files with no registered sidecar (including clean cleanup of legacy v1.0.0 files)
@@ -496,10 +588,13 @@ public class DropService : IDropService
 		}
 	}
 
-	private void SaveToCache(int pin, DropPayload payload, TimeSpan ttl)
+	private void SaveToCache(int pin, DropPayload payload, TimeSpan? ttl)
 	{
-		var cacheOptions = new MemoryCacheEntryOptions()
-			.SetAbsoluteExpiration(ttl);
+		var cacheOptions = new MemoryCacheEntryOptions();
+		if (ttl.HasValue)
+		{
+			cacheOptions.SetAbsoluteExpiration(ttl.Value);
+		}
 
 		cacheOptions.RegisterPostEvictionCallback((key, value, reason, state) =>
 		{
@@ -511,6 +606,8 @@ public class DropService : IDropService
 
 			if (value is DropPayload expiredPayload)
 			{
+				_activePins.TryRemove(expiredPayload.Pin, out _);
+
 				foreach (var f in expiredPayload.Files)
 				{
 					string path = GetPhysicalFilePath(f.Id);
@@ -524,12 +621,8 @@ public class DropService : IDropService
 			}
 		});
 
+		_activePins[pin] = 0;
 		_cache.Set(pin, payload, cacheOptions);
-	}
-
-	private void SaveToCache(int pin, DropPayload payload, int minutesAlive)
-	{
-		SaveToCache(pin, payload, TimeSpan.FromMinutes(minutesAlive));
 	}
 
 	private int AllocateUniquePin()

@@ -12,6 +12,19 @@ const PREVIEWABLE_IMAGE_TYPES = new Set([
 ]);
 
 /**
+ * Common raster image file extensions that map to previewable image types.
+ */
+const IMAGE_EXTENSIONS = new Set([
+	".png",
+	".jpg",
+	".jpeg",
+	".gif",
+	".webp",
+	".bmp",
+	".avif",
+]);
+
+/**
  * Largest image (in bytes) that Chuck will fetch into browser memory for previewing or copying.
  * Larger images remain downloadable, but are never silently pulled into RAM by a preview.
  */
@@ -22,19 +35,37 @@ export const MAX_PREVIEW_BYTES = 25 * 1024 * 1024;
  *
  * @param contentType - The MIME type reported for the file.
  * @param sizeBytes - The file size in bytes.
+ * @param fileName - Optional file name used for fallback extension sniffing.
  * @returns True if the file qualifies for inline preview and clipboard copy.
  */
 export const isPreviewableImage = (
 	contentType: string | undefined,
 	sizeBytes: number,
+	fileName?: string,
 ): boolean => {
-	if (!contentType) return false;
-	const baseType = contentType.split(";")[0].trim().toLowerCase();
-	return (
-		PREVIEWABLE_IMAGE_TYPES.has(baseType) &&
-		sizeBytes > 0 &&
-		sizeBytes <= MAX_PREVIEW_BYTES
-	);
+	if (sizeBytes <= 0 || sizeBytes > MAX_PREVIEW_BYTES) return false;
+
+	if (contentType) {
+		const baseType = contentType.split(";")[0].trim().toLowerCase();
+		if (PREVIEWABLE_IMAGE_TYPES.has(baseType)) return true;
+		if (
+			baseType !== "application/octet-stream" &&
+			baseType !== "binary/octet-stream" &&
+			baseType !== ""
+		) {
+			return false;
+		}
+	}
+
+	if (fileName) {
+		const lastDot = fileName.lastIndexOf(".");
+		if (lastDot >= 0) {
+			const ext = fileName.slice(lastDot).toLowerCase();
+			if (IMAGE_EXTENSIONS.has(ext)) return true;
+		}
+	}
+
+	return false;
 };
 
 /**

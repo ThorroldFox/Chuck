@@ -1,6 +1,7 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Json;
 using Chuck.API.Models;
+using Chuck.API.Models.Requests;
 using Chuck.API.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
@@ -459,5 +460,128 @@ public class DropServiceTests : IDisposable
 
 		// Assert
 		Assert.True(service.IsDropRetrieved(5555));
+	}
+
+	[Fact]
+	public async Task CreateDropAsync_WithUnclampedTtlOverride_HonoursRequestedDurationWithoutClamping()
+	{
+		// Arrange
+		var service = CreateDropService();
+		var customTtl = TimeSpan.FromHours(48);
+
+		// Act
+		var (pin, _) = await service.CreateDropAsync(
+			new DropRequest { TextPayload = "Extended TTL payload" },
+			ttlOverride: customTtl);
+
+		// Assert
+		var drop = service.GetDrop(pin);
+		Assert.NotNull(drop);
+		Assert.Equal(_initialTime.UtcDateTime.AddHours(48), drop.ExpiresAt);
+	}
+
+	[Fact]
+	public async Task CreateDropAsync_WithInfiniteExpiryAndMetadata_PersistsAcrossBootSweep()
+	{
+		// Arrange
+		var service = CreateDropService();
+		var metadata = new Dictionary<string, string>
+		{
+			["routeKey"] = "abc123",
+			["label"] = "Workstation"
+		};
+
+		var (pin, _) = await service.CreateDropAsync(
+			new DropRequest { TextPayload = "Metadata payload" },
+			infiniteExpiry: true,
+			metadata: metadata);
+
+		// Verify mutating caller dictionary does not affect stored payload
+		metadata["routeKey"] = "mutated";
+
+		var created = service.GetDrop(pin);
+		Assert.NotNull(created);
+		Assert.Null(created.ExpiresAt);
+		Assert.NotNull(created.Metadata);
+		Assert.Equal("abc123", created.Metadata["routeKey"]);
+		Assert.Equal("Workstation", created.Metadata["label"]);
+
+		// Simulate restart 60 days later
+		_timeProvider.Advance(TimeSpan.FromDays(60));
+		using var rebootedCache = new MemoryCache(new MemoryCacheOptions());
+		var rebootedService = new DropService(rebootedCache, _config, NullLogger<DropService>.Instance, null, _timeProvider);
+
+		// Act
+		rebootedService.ExecuteBootSweep();
+
+		// Assert
+		var restored = rebootedService.GetDrop(pin);
+		Assert.NotNull(restored);
+		Assert.Null(restored.ExpiresAt);
+		Assert.NotNull(restored.Metadata);
+		Assert.Equal("abc123", restored.Metadata["routeKey"]);
+		Assert.Equal("Workstation", restored.Metadata["label"]);
+	}
+
+	[Fact]
+	public async Task DiskStoragePath_GetActiveDrops_AndSaveDropMetadata_OperateConsistently()
+	{
+		// Arrange
+		var service = CreateDropService();
+		Assert.Equal(Path.GetFullPath(_tempDirectory), service.DiskStoragePath);
+
+		var (pinA, _) = await service.CreateDropAsync(new DropRequest { TextPayload = "Active A" });
+		var (pinB, _) = await service.CreateDropAsync(new DropRequest { TextPayload = "Active B" });
+
+		// Evict pinB directly from cache to verify GetActiveDrops prunes stale pins
+		_cache.Remove(pinB);
+
+		// Act
+		var activeDrops = service.GetActiveDrops();
+
+		// Assert
+		var surviving = Assert.Single(activeDrops);
+		Assert.Equal(pinA, surviving.Pin);
+
+		// Update metadata and persist sidecar via SaveDropMetadata
+		surviving.Metadata = new Dictionary<string, string> { ["updated"] = "yes" };
+		service.SaveDropMetadata(surviving);
+
+		var sidecarJson = File.ReadAllText(service.GetMetaSidecarPath(pinA));
+		var deserialised = JsonSerializer.Deserialize<DropPayload>(sidecarJson);
+		Assert.NotNull(deserialised);
+		Assert.NotNull(deserialised.Metadata);
+		Assert.Equal("yes", deserialised.Metadata["updated"]);
+	}
+
+	[Fact]
+	public void ExecuteBootSweep_InvokesBootSweepHooksBeforeOrphanCleanup_PreservingRetainedFilesAndShreddingOthers()
+	{
+		// Arrange
+		string retainedFile = Path.Combine(_tempDirectory, "custom_sidecar.json");
+		string orphanFile = Path.Combine(_tempDirectory, "stray_orphan.bin");
+		File.WriteAllText(retainedFile, "{\"ok\":true}");
+		File.WriteAllText(orphanFile, "orphan-bytes");
+
+		var hook = Substitute.For<IBootSweepHook>();
+		hook.When(h => h.OnBootSweep(Arg.Any<string>(), Arg.Any<DateTime>(), Arg.Any<ISet<string>>()))
+			.Do(callInfo =>
+			{
+				var retainedSet = callInfo.Arg<ISet<string>>();
+				retainedSet.Add("custom_sidecar.json");
+			});
+
+		var service = new DropService(_cache, _config, NullLogger<DropService>.Instance, null, _timeProvider, [hook]);
+
+		// Act
+		service.ExecuteBootSweep();
+
+		// Assert
+		hook.Received(1).OnBootSweep(
+			Path.GetFullPath(_tempDirectory),
+			_initialTime.UtcDateTime,
+			Arg.Any<ISet<string>>());
+		Assert.True(File.Exists(retainedFile));
+		Assert.False(File.Exists(orphanFile));
 	}
 }

@@ -27,7 +27,7 @@ public sealed class AllowedNetworksMiddleware
 
 	public async Task InvokeAsync(HttpContext context)
 	{
-		if (!context.Request.Path.StartsWithSegments("/api")
+		if ((!context.Request.Path.StartsWithSegments("/api") && !context.Request.Path.StartsWithSegments("/ws"))
 			|| _allowedNetworks.Contains(context.Connection.RemoteIpAddress))
 		{
 			await _next(context);

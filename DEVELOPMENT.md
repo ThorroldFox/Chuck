@@ -35,7 +35,7 @@ At build time, the React UI is compiled via Vite and copied directly into the AS
    ```bash
    dotnet run
    ```
-   * The API runs by default on `https://localhost:5001` / `http://localhost:5000`.
+   * The API runs by default on `https://localhost:7227` / `http://localhost:5075`.
    * Staging directory is set to `C:\app\data\drops` in `appsettings.Development.json`.
    * Virus scanning is defaulted to `false` in development so local testing doesn't require a ClamAV daemon.
 
